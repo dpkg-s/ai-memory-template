@@ -299,6 +299,13 @@ def case_clients(tmp: Path) -> None:
     eq("没有重复 id", len(ids), len(set(ids)))
     check("清单规模 >= 20", len(allc) >= 20, f"{len(allc)} 个")
     check("含 Gemini CLI", "gemini" in ids)
+    check("含 Antigravity", "antigravity" in ids)
+    agy = {c.id: c for c in allc}["antigravity"]
+    check("Antigravity 落在 ~/.gemini/config/mcp_config.json",
+          agy.paths[0].as_posix().endswith("/.gemini/config/mcp_config.json"))
+    check("Antigravity 探针不落裸 ~/.gemini（否则 Gemini CLI 用户被误判）",
+          all(p.name != ".gemini" for p in agy.probe), str(agy.probe))
+    check("Antigravity 允许自动写入", agy.auto and not agy.unverified)
     check("含 Cline/Roo/Kilo", {"cline", "roo", "kilo"} <= set(ids))
     check("含 Zed/OpenCode/Continue", {"zed", "opencode", "continue"} <= set(ids))
     check("每条都有候选路径", all(c.paths for c in allc))
@@ -355,6 +362,27 @@ def case_clients(tmp: Path) -> None:
     else:
         tool = tomllib.loads(codex_snip)
         eq("Codex 片段是 TOML", tool["mcp_servers"]["ai-memory"]["command"], "C:/py.exe")
+
+    print("\n[Antigravity：空配置 -> 写入 -> 回读]")
+    agy_dir = tmp / "agy"
+    (agy_dir / "config").mkdir(parents=True, exist_ok=True)
+    (agy_dir / "config" / "mcp_config.json").write_bytes(b"")   # Antigravity 真实形态：空文件
+    agy = L.Client(id="antigravity", name="Antigravity", kind="json", layout="mcpServers",
+                   paths=(agy_dir / "config" / "mcp_config.json",), probe=(agy_dir,))
+    st = L.scan(target, [agy])[0]
+    eq("已装 + 空配置文件 -> 已装未连", st.state, L.ST_NOT_LINKED)
+
+    L.write_json(agy.paths[0], agy, L.merge_entry(None, target, agy))
+    data = json.loads(agy.paths[0].read_text(encoding="utf-8"))
+    eq("写入的顶层键只有 mcpServers", list(data), ["mcpServers"])
+    eq("条目没有多余的 type 字段", "type" in data["mcpServers"]["ai-memory"], False)
+    eq("回读拿到 server.py", L.read_entry(agy, agy.paths[0])["args"][0],
+       (tmp / "srv" / "server.py").as_posix())
+    eq("回读后判为已连接", L.scan(target, [agy])[0].state, L.ST_LINKED)
+
+    L.write_json(agy.paths[0], agy, L.merge_entry(L.read_entry(agy, agy.paths[0]), target, agy))
+    again = json.loads(agy.paths[0].read_text(encoding="utf-8"))
+    eq("重复写入不产生第二份条目", list(again["mcpServers"]), ["ai-memory"])
 
 
 

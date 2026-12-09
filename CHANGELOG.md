@@ -19,6 +19,36 @@
 流水线调整 = 修 bug（+0.0.1）。拿不准时按 +0.0.1 走 —— 少给一个 minor 没有代价，
 多给一个会让人误以为有迁移成本。
 
+## [Unreleased]
+
+> 主题：**Antigravity 也能一键接上了**。它是 Google 的 agentic IDE，MCP 配置写在
+> `~/.gemini/config/mcp_config.json`（和 Gemini CLI 的 `~/.gemini/settings.json`
+> 同目录、不同文件），结构就是标准 `mcpServers` —— 正是本工具早就写得来的形状。
+> 客户端清单因此从 21 个变 22 个：`link scan` / `link apply`、图形版第 ⑤ 步、
+> 四分区菜单的「AI 工具连接」都自动带上它，不需要额外开关。
+
+### Added
+
+- **`setup_link.py`（v1.3.0）：新增 Antigravity（Google agentic IDE）自动接入**。
+  配置落点 `~/.gemini/config/mcp_config.json`，`layout="mcpServers"`，允许自动写入
+  （备份 / 原子替换 / 回读校验 / 失败回滚沿用既有链路）。Antigravity 首次启动会自己
+  留一个**空的** `mcp_config.json`，故本工具把它判为「已装未连」而非「待创建配置」
+  —— 两种情况下 `link apply` 都是一键补齐。
+- 「装了没」的探针用 `~/.gemini/antigravity/`（Antigravity 的全局配置根，含
+  `skills/` `plugins/` `brain/`）与 `%APPDATA%\Antigravity\`，**刻意不用**裸
+  `~/.gemini` —— 那是 Gemini CLI 也在用的目录，拿它当探针会把「只装了 Gemini CLI」
+  的机器误判成「装了 Antigravity」。
+- **`tests/selftest_vault_link.py`**：补 Antigravity 用例 —— 清单含该客户端、探针不落
+  裸 `~/.gemini`、空配置文件下判「已装未连」、写回后读到 `server.py` 且状态转
+  「已连接」、重复写入不产生第二份条目。
+
+### Changed
+
+- 客户端数量文案 21 → 22（`docs/install.md`、`docs/architecture.md`、
+  `docs/features.md`、`ai_memory_gui.py` 注释、`tests/test_import_layers.py` 注释）。
+- `docs/install.md` 的手写配置章节补 Antigravity 示例，并点名「同一目录、两个文件」
+  这个坑。
+
 ## [3.4.0] - 2026-11-08
 
 > 主题：**敏感度判定从「靠记得填」变成「写入时自动判」**。v3 给了 `security` / `clearance`

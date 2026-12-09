@@ -138,6 +138,22 @@ command = "python"
 args = ["/path/to/ai-memory/server.py"]
 ```
 
+**Antigravity（Google）** — `~/.gemini/config/mcp_config.json`
+
+```json
+{
+  "mcpServers": {
+    "ai-memory": {
+      "command": "python",
+      "args": ["/path/to/ai-memory/server.py"],
+      "env": { "AI_MEMORY_DIR": "/path/to/vault" }
+    }
+  }
+}
+```
+
+> 它和 Gemini CLI 同住 `~/.gemini`，但**不是同一个文件**：Gemini CLI 读 `~/.gemini/settings.json`，Antigravity 读 `~/.gemini/config/mcp_config.json`（对它的所有会话生效）。改完在 Antigravity 的 `... > MCP Servers` 里能看到已连的服务器。Antigravity 首次启动时会自己留一个**空的** `mcp_config.json`，里面没有 `mcpServers` 键是正常的。
+
 > 完整模板（含 `AI_MEMORY_DIR` 可选配置）见 [`setup/`](../setup/) 目录。
 
 ### 方式四：交给「记忆库管家」自动完成（推荐）
@@ -171,7 +187,7 @@ python ai_memory_setup.py link apply       # 把扫描到的工具接上
 | ② 程序本体 | 一般不用动 | 自动填成 `<库目录>/ai-memory`，随第 ① 步联动；想分开放就点「浏览…」，之后可用「恢复自动」回到派生值 |
 | ③ 附加组件 | **一个勾选框**：想多开入口就勾上（顺便定 Web 端口），不用就留空 | 一次装齐两样：HTTP 的两个 `.py` + `start-http` 脚本，加上 Web 的整棵 `web-console/` + `start-web` 脚本 |
 | ④ 确认安装 | 看一眼摘要，选安装源与版本，按「开始安装」 | 摘要列出库目录 / 程序本体 / **已装实例的核验结论** / 附加组件；版本下拉标出「最新 / 已装」；安装源、执行模式、高级选项都在这一步 |
-| ⑤ 接入 AI 工具 | 勾选要接的客户端，按「接入选中的」 | 安装成功后**自动跳到这一步并扫描本机**，列出 21 个客户端里哪些已装、哪些能自动写；写前备份、写后回读，失败即回滚 |
+| ⑤ 接入 AI 工具 | 勾选要接的客户端，按「接入选中的」 | 安装成功后**自动跳到这一步并扫描本机**，列出 22 个客户端里哪些已装、哪些能自动写；写前备份、写后回读，失败即回滚 |
 
 **已经装过就不用再走一遍**：底栏右下角（「关闭」左边）有「接入 AI 工具」，点一下先检测本机已有实例 —— 候选目录的收集与第 ① 步同一套来源（`AI_MEMORY_DIR` / 安装元数据 / 客户端配置反推 / 上次选择 / 默认路径 / 盘符浅扫），逐个用 `verify_install()` 判定后取最好的那个；找到就填好库目录与程序本体，**直接跳到第 ⑤ 步**。
 
@@ -183,7 +199,7 @@ python ai_memory_setup.py link apply       # 把扫描到的工具接上
 
 **为什么 HTTP 与 Web 是同一个勾选框**：两者回答的是同一个问题 ——「要不要多开一个入口」，而且**天然互斥不了**：控制台是 MCP 的前端代理，读写全走 HTTP 端点，没有 HTTP 的 Web 就是个打得开、列表全空的壳。分成两个框，「勾了 Web 没勾 HTTP」这个**看起来装好了、实际读不到数据**的状态就会一直存在，只能靠警告文案去兜；合成一个勾选框，这个半残状态在界面上根本无法被表达出来。勾选框下面的两行说明仍然把两块内容分开讲 —— 一个开关，不等于一句话糊过去。
 
-**为什么装完要进第 ⑤ 步**：装好不等于能用。21 个客户端各有自己的配置文件位置和格式（JSON / TOML / 有的还要手工改结构），用户不可能自己去翻。这一步复用 `setup_link` 的扫描与写入 —— 与命令行的 `link scan` / `link apply` **是同一份代码**，所以「界面上接上的」和「命令行接上的」结果必然一致。默认只勾「能自动改且确实需要改」的，已连上的不动、需手工的只提示不硬写。
+**为什么装完要进第 ⑤ 步**：装好不等于能用。22 个客户端各有自己的配置文件位置和格式（JSON / TOML / 有的还要手工改结构），用户不可能自己去翻。这一步复用 `setup_link` 的扫描与写入 —— 与命令行的 `link scan` / `link apply` **是同一份代码**，所以「界面上接上的」和「命令行接上的」结果必然一致。默认只勾「能自动改且确实需要改」的，已连上的不动、需手工的只提示不硬写。
 
 第 ④ 步自上而下的区块顺序是：**安装源（含版本下拉）→ 执行模式 → 高级选项**（附加组件已整体上移到第 ③ 步，确认页不再重复出现同一个开关）。
 
@@ -259,7 +275,7 @@ python ai_memory_setup.py vault path           # 只打印当前生效路径
 #### `link` —— 扫描并接入 AI 工具
 
 ```bash
-python ai_memory_setup.py link clients          # 打印支持的 21 个客户端与三级路径可信度
+python ai_memory_setup.py link clients          # 打印支持的 22 个客户端与三级路径可信度
 python ai_memory_setup.py link scan             # 逐个判定状态
 python ai_memory_setup.py link apply            # 真写配置（写前备份、写后回读，失败回滚）
 python ai_memory_setup.py link apply --dry-run  # 只预演：打印将改什么 + 手工片段

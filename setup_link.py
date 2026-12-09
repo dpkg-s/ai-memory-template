@@ -48,7 +48,7 @@ try:  # Python 3.11+
 except ImportError:  # pragma: no cover
     tomllib = None  # type: ignore
 
-LINK_VERSION = "1.2.0"
+LINK_VERSION = "1.3.0"
 SERVER_NAME = "ai-memory"
 ENV_VAULT = "AI_MEMORY_DIR"
 
@@ -235,6 +235,16 @@ def clients() -> list[Client]:
             paths=(h / ".codex" / "config.toml",),
             probe=(h / ".codex",),
             rules_path=h / ".codex" / "AGENTS.md",
+        ),
+        Client(
+            id="antigravity", name="Antigravity", kind="json", layout="mcpServers",
+            paths=(h / ".gemini" / "config" / "mcp_config.json",),
+            # 探针刻意不用 ~/.gemini —— 那是 Gemini CLI 也在用的目录，拿它当探针
+            # 会把这台「只装了 Gemini CLI」的机器误判成「装了 Antigravity」。
+            # 下面两个才是 Antigravity 专有的：全局配置根 ~/.gemini/antigravity/
+            # （skills / plugins / brain 都在它下面）与 Electron 用户数据目录
+            # %APPDATA%/Antigravity。
+            probe=(h / ".gemini" / "antigravity", ad / "Antigravity"),
         ),
         # ---- 路径按官方文档约定（未在本机实测，但路径稳定，允许创建配置）----
         Client(

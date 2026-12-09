@@ -80,7 +80,7 @@ TOOL_MODULES = {"ai_memory_setup", "cli"}
 # 任何本地模块（gui 为了能被打包成单文件 exe，刻意只用标准库 + tkinter）：
 #   - ai_memory_gui    安装器图形版入口（PyInstaller 打包目标）
 #   - build_exe        打包脚本本身（一版两 exe，含 tcl/tk DLL 注入自检）
-#   - setup_link       AI 客户端连接（21 个客户端的扫描/判定/写入）
+#   - setup_link       AI 客户端连接（22 个客户端的扫描/判定/写入）
 #   - setup_vault      记忆库目录管理（扫描打分/选用/播种）
 # 它们此前未登记 ⇒ 干净检出与 CI 都会报 I0a「多=[...]」。
 TOOL_MODULES |= {"ai_memory_gui", "build_exe", "setup_link", "setup_vault"}

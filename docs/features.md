@@ -25,6 +25,7 @@ MCP 是开放协议，服务端默认以 stdio 传输，因此可接入：
 - **Codex CLI** — OpenAI 终端 AI 助手
 - **Claude Desktop** — Anthropic 桌面客户端
 - **Cursor** — AI 代码编辑器
+- **Antigravity** — Google 的 agentic IDE（MCP 配置在 `~/.gemini/config/mcp_config.json`）
 - 任何支持 MCP stdio 的工具
 
 需要**远程 / 多机共用**同一个记忆库时，另有可选的 Streamable HTTP 入口（见 [远程访问（可选 Streamable HTTP）](#远程访问可选-streamable-http)）；想在浏览器里直接观察与调试记忆库，另有可选的 [Web 控制台（v3.1，可选）](#web-控制台v31可选) —— 它可以在**安装引导的第 ③ 步一并装好**，不必自己去 clone 独立仓。两者都默认关闭，不影响上面任何一种用法。

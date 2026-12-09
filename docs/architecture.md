@@ -69,7 +69,7 @@ ai-memory-template/
 │
 ├── ai_memory_setup.py       # 记忆库管家：安装 / 更新 / 版本核验 / 自检 + 四分区交互菜单（v1.4）
 ├── setup_vault.py           # 记忆库目录管理：扫描候选 / 打分 / 指定当前 / 从零建库
-├── setup_link.py            # AI 工具连接：21 个客户端的发现 / 判定 / 写入 / 回滚
+├── setup_link.py            # AI 工具连接：22 个客户端的发现 / 判定 / 写入 / 回滚
 ├── ai_memory_gui.py         # 管家图形界面（Tkinter 五步引导：库目录 → 程序本体 → 附加组件 → 确认安装 → 接入 AI 工具；逻辑仍走 ai_memory_setup.py）
 ├── build_exe.py             # 打包两个 exe（GUI / CLI），补 PyInstaller 漏收的 tcl/tk DLL
 ├── requirements.txt         # 运行时依赖（mcp）

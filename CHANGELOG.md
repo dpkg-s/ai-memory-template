@@ -19,7 +19,7 @@
 流水线调整 = 修 bug（+0.0.1）。拿不准时按 +0.0.1 走 —— 少给一个 minor 没有代价，
 多给一个会让人误以为有迁移成本。
 
-## [Unreleased]
+## [3.5.0] - 2026-12-09
 
 > 主题：**Antigravity 也能一键接上了**。它是 Google 的 agentic IDE，MCP 配置写在
 > `~/.gemini/config/mcp_config.json`（和 Gemini CLI 的 `~/.gemini/settings.json`

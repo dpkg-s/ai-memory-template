@@ -52,6 +52,7 @@ from mcp.types import ToolAnnotations
 import access_rules
 import memory_index as midx
 import review_queue as rq
+import tidy_engine
 import locks
 import memory_config
 import metrics
@@ -2777,11 +2778,39 @@ def _review_do_supersede(item_id: str, target: str | None, note: str | None) -> 
             f"旧条目处理：{old_result}\n库后检查：{post}")
 
 
-def _tidy_scan() -> dict[str, Any]:
-    entries = [e for e in _iter_entries() if _can_read(e[1])]
+def _tidy_collect() -> dict[str, Any]:
+    """采集库后整理快照（唯一读盘处；规则与执行器在 tidy_engine 叶子模块）。"""
+    entries: list[dict[str, Any]] = []
     dirs = _known_dirs()
-    archive = MEMORY_DIR / ".archive"
+    for path, meta, body in _iter_entries():
+        if not _can_read(meta):
+            continue
+        title = _entry_title(meta, path)
+        tags = _entry_tags(meta)
+        try:
+            rel = path.relative_to(MEMORY_DIR).as_posix()
+        except ValueError:
+            rel = path.name
+        top = rel.split("/", 1)[0] if "/" in rel else ""
+        try:
+            suggest = _suggest_dir(title, tags, dirs) or ""
+        except Exception:
+            suggest = ""
+        body_no_code = re.sub(r"```.*?```", "", body, flags=re.DOTALL)
+        body_no_code = re.sub(r"~~~.*?~~~", "", body_no_code, flags=re.DOTALL)
+        entries.append({
+            "title": title,
+            "tags": tags,
+            "scope": meta.get("scope", DEFAULT_SCOPE),
+            "meta": meta,
+            "body": body,
+            "rel": rel,
+            "top": top,
+            "dir_suggestion": suggest,
+            "links": _extract_wiki_links(body_no_code),
+        })
     all_titles: set[str] = set()
+    archive = MEMORY_DIR / ".archive"
     for d in ([MEMORY_DIR, archive] if archive.exists() else [MEMORY_DIR]):
         for f in _iter_md_files(d):
             try:
@@ -2792,50 +2821,7 @@ def _tidy_scan() -> dict[str, Any]:
                 continue
             all_titles.add(_entry_title(m, f))
             all_titles.add(f.stem)
-    report: dict[str, Any] = {
-        "entries": len(entries), "unclassified": [], "empty_shells": [],
-        "dead_links": [], "p1_issues": [], "missing_meta": [],
-        "stale_index": 0, "unindexed": 0,
-    }
-    placeholders = {"X", "XX", "XXX", "笔记名", "示例", "example", "placeholder", "Placeholder"}
-    for path, meta, body in entries:
-        title = _entry_title(meta, path)
-        tags = _entry_tags(meta)
-        try:
-            rel = path.relative_to(MEMORY_DIR).as_posix()
-        except ValueError:
-            rel = path.name
-        top = rel.split("/", 1)[0] if "/" in rel else ""
-        try:
-            suggest = _suggest_dir(title, tags, dirs)
-        except Exception:
-            suggest = None
-        if suggest and top != suggest:
-            report["unclassified"].append(f"{title} -> {suggest}/")
-        if not body.strip():
-            report["empty_shells"].append(title)
-        missing = []
-        if not str(meta.get("source") or "").strip():
-            missing.append("source")
-        if not tags:
-            missing.append("tags")
-        if missing:
-            report["missing_meta"].append(f"{title}：缺 {'/'.join(missing)}")
-        body_no_code = re.sub(r"```.*?```", "", body, flags=re.DOTALL)
-        body_no_code = re.sub(r"~~~.*?~~~", "", body_no_code, flags=re.DOTALL)
-        for link in _extract_wiki_links(body_no_code):
-            if link in placeholders:
-                continue
-            if link != title and link not in all_titles:
-                report["dead_links"].append(f"{title} -> [[{link}]]")
-        sup = str(meta.get("supersedes") or "").strip()
-        if sup:
-            if sup == title:
-                report["p1_issues"].append(f"{title}：supersedes 指向自身")
-            elif sup not in all_titles:
-                report["p1_issues"].append(f"{title}：supersedes 指向不存在的 '{sup}'")
-        if meta.get("scope", DEFAULT_SCOPE) == "project" and not str(meta.get("project") or "").strip():
-            report["p1_issues"].append(f"{title}：scope=project 但缺 project")
+    index_info: dict[str, Any] = {"stale": 0, "unindexed": 0, "error": None}
     try:
         if _IDX_FILE.exists():
             conn = midx.connect(_IDX_FILE)
@@ -2850,66 +2836,37 @@ def _tidy_scan() -> dict[str, Any]:
                         disk.add(f.relative_to(MEMORY_DIR).as_posix())
                     except ValueError:
                         pass
-            report["stale_index"] = len(idx - disk)
-            report["unindexed"] = len(disk - idx)
+            index_info["stale"] = len(idx - disk)
+            index_info["unindexed"] = len(disk - idx)
     except Exception as exc:
-        report["index_error"] = str(exc)
-    return report
+        index_info["error"] = str(exc)
+    return {"entries": entries, "all_titles": all_titles, "index": index_info}
+
+
+def _tidy_scan() -> dict[str, Any]:
+    """向后兼容入口：采集快照后交给 tidy_engine 规则表。"""
+    return tidy_engine.scan(_tidy_collect())
 
 
 def _tidy_report(apply: bool, limit: int) -> str:
-    rep = _tidy_scan()
+    ctx = _tidy_collect()
+    rep = tidy_engine.scan(ctx)
     pend = rq.pending_count(MEMORY_DIR)
-    lines = [f"# 库后整理报告（{'执行' if apply else '预览'}）", ""]
-    lines.append(f"- 扫描条目：{rep['entries']} 条")
-    lines.append(f"- 待审队列：{pend} 条" + ("（用 memory_review(action=\"list\") 处理）" if pend else ""))
-    lines.append(f"- 索引漂移：stale {rep['stale_index']} / unindexed {rep['unindexed']}")
-    if rep.get("index_error"):
-        lines.append(f"- 索引检查异常：{rep['index_error']}")
-    sections = [("归类建议", rep["unclassified"]), ("空壳条目", rep["empty_shells"]),
-                ("死链", rep["dead_links"]), ("生命周期/字段问题", rep["p1_issues"]),
-                ("元数据缺失", rep["missing_meta"])]
-    for head, items in sections:
-        lines.append("")
-        lines.append(f"## {head}（{len(items)}）")
-        if items:
-            for it in items[:limit]:
-                lines.append(f"- {it}")
-            if len(items) > limit:
-                lines.append(f"- ... 共 {len(items)} 条，显示前 {limit} 条")
-        else:
-            lines.append("- 无")
-    lines.append("")
-    lines.append("## 处理结果")
-    if apply:
-        done_notes: list[str] = []
-        try:
-            _refresh_index()
-            done_notes.append("MOC 索引已刷新")
-        except Exception as exc:
-            done_notes.append(f"MOC 索引刷新失败：{exc}")
-        if rep["stale_index"] or rep["unindexed"]:
-            try:
-                _rebuild_index()
-                done_notes.append("SQLite 索引已全量重建")
-            except Exception as exc:
-                done_notes.append(f"SQLite 索引重建失败：{exc}")
-        else:
-            done_notes.append("SQLite 索引无需重建")
-        try:
-            rq.append_audit(MEMORY_DIR, {
-                "at": rq._now(), "action": "tidy_apply", "status": "done",
-                "actor": rq.actor(),
-                "note": (f"entries={rep['entries']} pending={pend} "
-                         f"stale={rep['stale_index']} unindexed={rep['unindexed']}"),
-            })
-        except Exception:
-            pass
-        lines.extend(f"- {n}" for n in done_notes)
-        lines.append("- 归类/死链/空壳/元数据问题只报告不自动改写；需逐条确认后改正文或送审。")
-    else:
-        lines.append("- 预览模式未做任何修改；传 apply=True 可执行安全整理（刷新/重建索引）。")
-    return "\n".join(lines)
+    if not apply:
+        return tidy_engine.render_report(rep, pend, apply=False, limit=limit)
+    api = {"refresh_index": _refresh_index, "rebuild_index": _rebuild_index}
+    notes = tidy_engine.apply_fixers(ctx, rep, api)
+    try:
+        rq.append_audit(MEMORY_DIR, {
+            "at": rq._now(), "action": "tidy_apply", "status": "done",
+            "actor": rq.actor(),
+            "note": (f"entries={rep['entries']} pending={pend} "
+                     f"stale={rep['stale_index']} unindexed={rep['unindexed']}"),
+        })
+    except Exception:
+        pass
+    return tidy_engine.render_report(rep, pend, apply=True, limit=limit, notes=notes)
+
 
 _RO = ToolAnnotations(readOnlyHint=True, destructiveHint=False,
                       idempotentHint=True, openWorldHint=False)

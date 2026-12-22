@@ -1,6 +1,6 @@
 > 本页由仓库主页拆分而来，内容与拆分前逐字一致。返回 [主页](../README.md)。
 
-# 27 个工具速查
+# 29 个工具速查
 
 > 带 `output_format` 的四个只读工具（`memory_read` / `memory_list` / `memory_recent` / `memory_orphans`）可传 `output_format="json"` 拿到结构化输出，详见[脚本化调用](#脚本化调用可选-json-输出)。
 
@@ -12,7 +12,9 @@
 | `memory_commit` | `(title, content, timeline_summary?, project_name?, project_status?, project_focus?, tags?, source?, summary?, tier?, mem_type?, confidence?, verified?, scope?, project?, status?, supersedes?, conflicts?, source_context?, security?, clearance?, expected_version?, duplicate_reviewed?)` | 标准提交入口：写前查重；同名更新要求读取并携带版本；项目提交同步「近期工作动态」当日项与「项目状态」表，支持安全重试 |
 | `memory_read` | `(title, max_chars=None, output_format=None)` | 按标题精确读取（含文件名回退，含 `permalink` 与文件名 stem 回退，可命中 `.archive`）。`max_chars` 省略时取 `memory.toml` 的 `body_truncate_chars`（内置 8000），`0` = 取全文；`output_format="json"` 可拿结构化输出 |
 | `memory_delete` | `(title, trash=True, purge=False, empty_trash=False)` | 删除。默认软删到 `.trash/` 可恢复，`purge=True` 永久删除，`empty_trash=True` 清空回收站 |
-| `memory_update_metadata` | `(title, tier?, tags?, summary?, source?, mem_type?, confidence?, verified?, scope?, project?, status?, supersedes?, conflicts?, source_context?, security?, clearance?)` | 只改 frontmatter 元数据（含可信度、作用域、生命周期与访问控制字段），不重写正文。传空串 / 空列表可清除 |
+| `memory_update_metadata` | `(title, tier?, tags?, summary?, source?, mem_type?, confidence?, verified?, scope?, project?, status?, supersedes?, conflicts?, source_context?, security?, clearance?)` |
+| `memory_review` | `(action="list", item_id?, note?, target?, limit=20)` | **严格入库审核队列（2026-12-22）**：`AI_MEMORY_REVIEW_MODE=all` 开启后，`memory_write`/`memory_commit` 只入 `.review/` 待审暂存区，不写 vault。`action`：`list`/`show`/`approve`/`reject`/`merge`/`supersede`/`audit`。入队自动做重复、同名覆盖、安全定级、归类预检；批准后写盘并刷新索引，所有动作写入审计。默认 `off` 保持旧行为 |
+| `memory_tidy` | `(apply=False, limit=20)` | **库后整理（2026-12-22）**：预览归类建议、空壳、死链、生命周期/字段问题、元数据缺失与索引漂移；`apply=True` 只执行安全整理（刷新 MOC 索引，必要时重建 SQLite 索引），不改写正文 | 只改 frontmatter 元数据（含可信度、作用域、生命周期与访问控制字段），不重写正文。传空串 / 空列表可清除 |
 | `memory_recent` | `(days=7, limit=20, output_format=None)` | 列出近 N 天更新的记忆，最新优先 |
 
 ### 查询
@@ -36,7 +38,7 @@
 | `memory_restore(title, source="archive")` | 恢复。默认从 `.archive/` 取回并把 tier 重置为 warm；`source="trash"` 从回收站取回（根目录已有同名条目则拒绝，不静默覆盖） |
 | `memory_batch_tag(old_tag, new_tag)` | 全库标签重命名 |
 | `memory_batch_tier(target_tier, min_score?, max_score?)` | 按热度分数批量调整 tier |
-| `memory_config(action="get", values?, output_format?)` | **运行时阈值的 MCP 通道**（2026-10-16 新增，现共 27 个工具）。`get` 返回当前生效值 / 每键来源（`env`/`file`/`default`）/ 中文名与作用说明 / 类型 / 默认值 / 配置文件路径 / 解析错误；`set` 是**整状态写**（须提交全部 8 个键，缺键即拒），写前备份为同目录 `memory.toml.bak.<时间戳>`（保留最近 10 份）、写前自解析、原子替换。**只写 `memory.toml`，绝不触碰任何 `*.md`**。Web 控制台的阈值面板走的就是它 |
+| `memory_config(action="get", values?, output_format?)` | **运行时阈值的 MCP 通道**（2026-10-16 新增，现共 29 个工具）。`get` 返回当前生效值 / 每键来源（`env`/`file`/`default`）/ 中文名与作用说明 / 类型 / 默认值 / 配置文件路径 / 解析错误；`set` 是**整状态写**（须提交全部 8 个键，缺键即拒），写前备份为同目录 `memory.toml.bak.<时间戳>`（保留最近 10 份）、写前自解析、原子替换。**只写 `memory.toml`，绝不触碰任何 `*.md`**。Web 控制台的阈值面板走的就是它 |
 | `memory_heat_suggest(apply=False)` | 按访问频次与陈旧度给出 tier 升降建议。默认 `apply=False` **只预览不写盘**；`apply=True` 才真正批量落地（核心页豁免，预览与执行共用同一判据函数，不会漂移） |
 | `memory_access_suggest(apply=False, limit=20)` | **访问档位审计（v3.4.0）**：按内置规则核对全库 `security` / `clearance`，默认只预览。判定标准：凭据实值（`sk-…` / PEM 私钥 / JWT / `password=真值`）→ `secret`；手机号/身份证/银行卡等 PII 实值、敏感标签或弱信号 ≥2 分 → `sensitive`；公开标签/示例标题且无敏感证据 → `public`；其余 `internal`。**只收紧不放宽**，核心页固定 `internal/reader`；`apply=True` 只落「需收紧」项。写入时同一规则自动运行（显式传参优先；已有档位只提示不改；受限写入方不参与） |
 | `memory_restart(delay?)` | **原地热重启**：改完 `server.py` 或任一模块后让新代码立刻生效，不必重连客户端、不必重启应用。`os.execv` 替换进程映像并保留 stdin/stdout，会话不断；重启前先在子进程**预检**新代码可导入、会话恢复补丁装得上，失败即放弃。⚠️ 换进程后 **pid 会变**；接力链上限 5 次防重启风暴 |
@@ -98,7 +100,7 @@ stdio（本机 `python server.py`）恒为 owner 且可写，行为与改动前�
 | 类别 | 工具 | 要求 |
 | --- | --- | --- |
 | 分级写 | `memory_write` / `memory_commit` | 函数体必须调用 `_readonly_endpoint`（`member` 可写普通条目，但不得抬高敏感度） |
-| 其余写 / 破坏性 | `delete` / `archive` / `restore` / `batch_*` / `archive_old` / `update_metadata` / `heat_suggest` / `config` / `restart` | 必须挂 `@_owner_gate` |
+| 其余写 / 破坏性 | `delete` / `archive` / `restore` / `batch_*` / `archive_old` / `update_metadata` / `heat_suggest` / `config` / `restart` / `review` / `tidy` | 必须挂 `@_owner_gate` |
 | 只读但泄底 | `memory_doctor` / `memory_schema_diff` | 必须挂 `@_owner_gate`（返回值本身就是情报，没有「过滤后仍可用」的形态） |
 
 新增工具时：

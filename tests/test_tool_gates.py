@@ -2,9 +2,9 @@
 """工具权限声明门禁 + 间接泄露面测试（A/B 两项）。
 
 覆盖:
-    A. 声明表自检：27 只工具全部合规、豁免表不腐化、注入假工具能被拦住
+    A. 声明表自检：29 只工具全部合规、豁免表不腐化、注入假工具能被拦住
        （含 strict 抛错 / warn 放行两种模式）
-    B. 门禁真实生效：受限视野下 12 只 owner 专有工具整只不可用，且拒绝后
+    B. 门禁真实生效：受限视野下 14 只 owner 专有工具整只不可用，且拒绝后
        不产生副作用（不是「先执行再报错」）
     C. 间接泄露面：stats / orphans / graph 按权级收窄，heat_suggest 整只关闭
 
@@ -91,8 +91,8 @@ print("== A. 现有注册表的声明自检 ==")
 # ============================================================
 _tools = server._registered_tools()
 _names = {getattr(t, "name", None) for t in _tools}
-check("A1 注册表可枚举且非空", len(_tools) >= 27, f"实际 {len(_tools)} 只")
-check("A2 全部 27 只工具声明自检通过（0 违规）",
+check("A1 注册表可枚举且非空", len(_tools) >= 29, f"实际 {len(_tools)} 只")
+check("A2 全部 29 只工具声明自检通过（0 违规）",
       server._audit_tool_gates() == [], str(server._audit_tool_gates()))
 check("A3 每只工具都带 annotations（否则分类无从谈起）",
       all(getattr(t, "annotations", None) is not None for t in _tools))
@@ -102,8 +102,8 @@ check("A4 豁免表里的工具名都真实存在（防止改名后表腐化）"
       f"owner-only 缺 {sorted(server._OWNER_ONLY_READ_TOOLS - _names)}")
 _write_tools = [t for t in _tools
                 if getattr(getattr(t, "annotations", None), "readOnlyHint", None) is False]
-check("A5 写/破坏性工具共 13 只，且逐只通过门禁判定",
-      len(_write_tools) == 13 and
+check("A5 写/破坏性工具共 15 只，且逐只通过门禁判定",
+      len(_write_tools) == 15 and
       all(server._gate_violation(getattr(t, "name", None),
                                  getattr(t, "annotations", None),
                                  getattr(t, "fn", None)) is None for t in _write_tools),
@@ -213,6 +213,8 @@ _owner_only_calls = [
     ("D10 memory_schema_diff", lambda: server.memory_schema_diff()),
     ("D11 memory_config", lambda: server._memory_config_tool(action="get")),
     ("D12 memory_restart", lambda: server.memory_restart()),
+    ("D13 memory_review", lambda: server.memory_review(action="list")),
+    ("D14 memory_tidy", lambda: server.memory_tidy()),
 ]
 _tok = server.set_clearance("reader", writable=False)
 try:
@@ -228,9 +230,9 @@ finally:
     server.reset_clearance(_tok)
 
 # 拒绝必须是「没执行」，不是「执行了再报错」—— 后者在 owner 视角下会看到脏数据。
-check("D13 被拒的 delete 真的没删（内部条仍在）",
+check("D15 被拒的 delete 真的没删（内部条仍在）",
       "内部内容" in server.memory_read("门禁_内部条"))
-check("D14 owner 视野恢复后仍然可写",
+check("D16 owner 视野恢复后仍然可写",
       "已更新" in server.memory_write("门禁_内部条", "内部内容，关联 [[门禁_绝密条]]。（已改）"))
 
 # ============================================================

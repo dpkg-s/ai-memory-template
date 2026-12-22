@@ -6,7 +6,7 @@
     test_roundtrip.py 分工互补:
       - test_roundtrip.py 验证「语义正确性」(frontmatter 写读无损、反斜杠
         不雪崩、read 不污染 updated、SQLite 索引自愈等)
-      - 本脚本验证「覆盖面」(27 个工具一个不漏、全部可调用)
+      - 本脚本验证「覆盖面」(29 个工具一个不漏、全部可调用)
     两者结合才能支撑 server.py 的安全重构（P3 模块化即以此护航）。
 
     脚本把 AI_MEMORY_DIR 指向临时目录, 绝不触碰真实记忆库。
@@ -106,6 +106,13 @@ call("memory_batch_tag", server.memory_batch_tag, "smoke", "smoke2", expect="")
 call("memory_batch_tier", server.memory_batch_tier, "warm", expect="")
 
 # =====================================================================
+section("入库审核与库后整理")
+call("memory_review(list)", server.memory_review, expect="待审核条目")
+call("memory_review(audit)", server.memory_review, action="audit", expect="")
+call("memory_tidy(preview)", server.memory_tidy, expect="库后整理报告")
+call("memory_tidy(apply)", server.memory_tidy, apply=True, expect="处理结果")
+
+# =====================================================================
 section("归档类工具")
 call("memory_archive", server.memory_archive, "冒烟_冷笔记", expect="")
 call("memory_restore", server.memory_restore, "冒烟_冷笔记", expect="")
@@ -164,6 +171,8 @@ EXPECTED_TOOLS = {
     # 2026-11-08：访问档位审计（只收紧、默认只预览）。它是写工具（apply=True 落盘），
     # 故不在 EXPECTED_READONLY 里。
     "memory_access_suggest",
+    # 2026-12-22：严格入库审核队列 + 库后整理（全量审核模式由环境变量开启）。
+    "memory_review", "memory_tidy",
 }
 # A1 (2026-09-17) 行为标注：MCP 规范里 destructiveHint / openWorldHint 默认都是
 # True，漏标会让客户端把普通 upsert 也当成需二次确认的破坏性操作，并误以为工具
@@ -183,11 +192,11 @@ EXPECTED_DESTRUCTIVE = {
 #   memory_restore —— 从 .archive 移回后再次调用，目标位置可能已被新条目占用；
 #   memory_restart —— 每调用一次就真的再换一次进程，重复调用有真实副作用。
 #   memory_commit — 重复提交会替换当日时间线条目而非追加，语义非幂等。
-EXPECTED_NONIDEM = {"memory_restore", "memory_restart", "memory_commit"}
+EXPECTED_NONIDEM = {"memory_restore", "memory_restart", "memory_commit", "memory_review"}
 try:
     tools = asyncio.run(server.mcp.list_tools())
     registered = {t.name for t in tools}
-    check("工具总数 = 27", len(registered) == 27, f"实际 {len(registered)}: {sorted(registered)}")
+    check("工具总数 = 29", len(registered) == 29, f"实际 {len(registered)}: {sorted(registered)}")
     check("工具集合与预期一致", registered == EXPECTED_TOOLS,
           f"缺失={sorted(EXPECTED_TOOLS - registered)} 多余={sorted(registered - EXPECTED_TOOLS)}")
 

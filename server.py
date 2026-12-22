@@ -51,6 +51,7 @@ from mcp.types import ToolAnnotations
 
 import access_rules
 import memory_index as midx
+import review_queue as rq
 import locks
 import memory_config
 import metrics
@@ -735,7 +736,7 @@ def _trash_dir() -> Path:
 #   * ai-memory         —— vault 根下那份代码副本，自带 README 等 .md，
 #                          不排除的话会被当成记忆条目混进检索
 RESERVED_DIRS = frozenset({
-    ".archive", ".trash", ".git", ".obsidian",
+    ".archive", ".trash", ".git", ".obsidian", ".review",
     "ai-memory", "__pycache__", ".ruff_cache", ".pytest_cache",
 })
 
@@ -2299,6 +2300,496 @@ def _refresh_index() -> None:
 #   * openWorldHint 默认是 **True** —— 本库只操作本地 Vault，不触达外部世界。
 # idempotentHint 表示「重复调用结果相同」：仅 memory_restore 例外 —— 从
 # .archive 移回后再次调用语义不明确（目标位置可能已被新条目占用）。
+# ---- 入库审核 + 库后整理（2026-12-22） ------------------------------------
+# 全量审核由 AI_MEMORY_REVIEW_MODE=all 开启（默认 off，保持既有行为）。
+# 开启后 memory_write / memory_commit 不再直接写库，而是先把条目落到 vault 根
+# 的隐藏暂存区 .review/（已列入 RESERVED_DIRS，不进检索/双链/索引）；由
+# memory_review 工具完成 查看 / 批准 / 拒绝 / 合并 / 替代。批准后仍调用原写入
+# 实现（通过 _REVIEW_BYPASS 绕过闸门），保证分类、索引、时间线与审计一致。
+_REVIEW_BYPASS: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "ai_memory_review_bypass", default=False)
+
+
+def _review_active() -> bool:
+    return (not _REVIEW_BYPASS.get()) and rq.review_enabled()
+
+
+def _review_precheck(title: str, content: str, tags: list[str] | None) -> dict[str, Any]:
+    tags = list(tags or [])
+    pre: dict[str, Any] = {
+        "title": title,
+        "content_chars": len(content or ""),
+        "duplicate_hints": [],
+        "same_title": [],
+        "access_suggestion": None,
+        "dir_suggestion": "",
+    }
+    try:
+        pre["duplicate_hints"] = _find_duplicate_hints(title, content, _iter_entries())
+    except Exception as exc:
+        pre["duplicate_hints_error"] = str(exc)
+    try:
+        same = []
+        for f, meta, body in _iter_entries():
+            if _entry_matches(meta, f, title):
+                same.append({
+                    "title": _entry_title(meta, f),
+                    "path": _rel_display(f),
+                    "status": meta.get("status", "active"),
+                    "verified": meta.get("verified"),
+                    "version": meta.get("version", 0),
+                    "body_chars": len(body),
+                    "body_preview": body[:600],
+                })
+        pre["same_title"] = same
+    except Exception as exc:
+        pre["same_title_error"] = str(exc)
+    try:
+        verdict = access_rules.classify_access(title, content, tags, core_pages=CORE_PAGES)
+        pre["access_suggestion"] = {
+            "security": verdict.security,
+            "clearance": verdict.clearance,
+            "reasons": list(verdict.reasons),
+        }
+    except Exception as exc:
+        pre["access_error"] = str(exc)
+    try:
+        if "/" not in title:
+            pre["dir_suggestion"] = _suggest_dir(title, tags) or ""
+    except Exception as exc:
+        pre["dir_error"] = str(exc)
+    return pre
+
+
+def _review_flags(pre: dict[str, Any]) -> list[str]:
+    flags: list[str] = []
+    dup = pre.get("duplicate_hints") or []
+    if dup:
+        flags.append(f"疑似重复/冲突 {len(dup)} 条")
+    if pre.get("same_title"):
+        flags.append("将覆盖同名条目")
+    acc = pre.get("access_suggestion") or {}
+    if acc.get("security") in ("sensitive", "secret"):
+        flags.append(f"安全定级 {acc.get('security')}")
+    if pre.get("dir_suggestion"):
+        flags.append(f"建议归类 {pre.get('dir_suggestion')}/")
+    return flags
+
+
+def _review_gate(tool: str, args: dict[str, Any]) -> str:
+    title = str(args.get("title") or "")
+    content = str(args.get("content") or "")
+    pre = _review_precheck(title, content, args.get("tags"))
+    try:
+        item_id, _item = rq.enqueue(MEMORY_DIR, tool, args, pre)
+    except Exception as exc:
+        return f"错误：写入待审核队列失败（{exc}），未写入记忆库。"
+    flags = "；".join(_review_flags(pre)) or "无预检告警"
+    return (
+        f"已进入待审核队列（尚未写入记忆库）\n"
+        f"- 审核 ID：{item_id}\n"
+        f"- 来源工具：{tool}\n"
+        f"- 标题：{title}\n"
+        f"- 预检：{flags}\n"
+        f"- 当前待审总数：{rq.pending_count(MEMORY_DIR)}\n"
+        f"下一步：memory_review(action=\"show\", item_id=\"{item_id}\") 查看详情；"
+        f"action=\"approve\" / \"reject\" / \"merge\" / \"supersede\" 处理。"
+    )
+
+
+def _review_looks_failed(result: Any) -> str | None:
+    if not isinstance(result, str):
+        return f"返回值类型异常：{type(result).__name__}"
+    for prefix in ("错误", "未写入", "部分完成"):
+        if result.startswith(prefix):
+            return result[:400]
+    return None
+
+
+def _review_write_now(tool: str, args: dict[str, Any]) -> Any:
+    """在旁路上下文里调用原写入实现（批准/合并/替代共用）。"""
+    token = _REVIEW_BYPASS.set(True)
+    try:
+        if tool == "memory_write":
+            return memory_write(**args)
+        if tool == "memory_commit":
+            call_args = dict(args)
+            call_args["duplicate_reviewed"] = True
+            return memory_commit(**call_args)
+        return f"错误：未知的入队工具 {tool}"
+    except TypeError as exc:
+        return f"错误：待审参数与当前工具签名不符（{exc}）"
+    finally:
+        _REVIEW_BYPASS.reset(token)
+
+
+def _review_find_target(title: str | None) -> tuple[Path | None, str]:
+    if not title or not title.strip():
+        return None, ""
+    key = title.strip()
+    path = _resolve_title_via_index(key)
+    if path is not None:
+        try:
+            meta, _ = _load_memory(path)
+            return path, _entry_title(meta, path)
+        except Exception:
+            return path, key
+    for f, meta, _body in _iter_entries():
+        if _entry_title(meta, f) == key or f.stem == key or _entry_matches(meta, f, key):
+            return f, _entry_title(meta, f)
+    return None, ""
+
+
+def _review_post_light(title: str) -> str:
+    """写后轻量整理：刷新 MOC 索引并核对条目可见性。"""
+    notes: list[str] = []
+    try:
+        _refresh_index()
+        notes.append("索引已刷新")
+    except Exception as exc:
+        notes.append(f"索引刷新失败：{exc}")
+    try:
+        leaf = title.rsplit("/", 1)[-1].strip()
+        names: set[str] = set()
+        for p, m, _body in _iter_entries():
+            names.add(_entry_title(m, p))
+            names.add(p.stem)
+        notes.append("条目已在库中可见" if (title in names or leaf in names)
+                     else "警告：条目未出现在枚举结果中")
+    except Exception as exc:
+        notes.append(f"可见性检查失败：{exc}")
+    return "；".join(notes)
+
+
+def _review_show_text(item: dict[str, Any]) -> str:
+    args = item.get("args") if isinstance(item.get("args"), dict) else {}
+    pre = item.get("precheck") if isinstance(item.get("precheck"), dict) else {}
+    lines = [
+        f"# 待审条目 {item.get('id', '')}",
+        f"- 状态：{item.get('status', '')}",
+        f"- 入队时间：{item.get('created_at', '')}",
+        f"- 来源工具：{item.get('tool', '')}",
+        f"- 标题：{args.get('title', '')}",
+    ]
+    for key in ("tags", "source", "source_context", "tier", "mem_type", "confidence",
+                "verified", "status", "scope", "project", "supersedes", "conflicts",
+                "security", "clearance", "expected_version"):
+        val = args.get(key)
+        if val not in (None, "", []):
+            lines.append(f"- {key}：{val}")
+    for key in ("timeline_summary", "project_name", "project_status", "project_focus"):
+        val = args.get(key)
+        if val not in (None, ""):
+            lines.append(f"- {key}：{val}")
+    lines.append("")
+    lines.append("## 预检结果")
+    hints = pre.get("duplicate_hints") or []
+    if hints:
+        lines.append("- 疑似重复/冲突：")
+        lines.extend(f"  - {h}" for h in hints)
+    else:
+        lines.append("- 疑似重复/冲突：无")
+    same = pre.get("same_title") or []
+    if same:
+        lines.append("- 同名既有条目（批准将覆盖/更新）：")
+        for s in same:
+            lines.append(
+                f"  - [[{s.get('title', '')}]]（{s.get('path', '')}，status={s.get('status', '')}，"
+                f"verified={s.get('verified')}，version={s.get('version')}，正文 {s.get('body_chars')} 字）")
+            preview = str(s.get("body_preview") or "").replace("\n", " ")
+            if preview:
+                lines.append(f"    原文预览：{preview[:300]}")
+    else:
+        lines.append("- 同名既有条目：无（将新建）")
+    acc = pre.get("access_suggestion") or {}
+    if acc:
+        reasons = "；".join(acc.get("reasons") or [])
+        lines.append(f"- 安全建议：security={acc.get('security')} / clearance={acc.get('clearance')}"
+                     + (f"（{reasons}）" if reasons else ""))
+    lines.append(f"- 归类建议：{pre.get('dir_suggestion') or '（留根/无）'}")
+    lines.append(f"- 正文字符数：{pre.get('content_chars', len(str(args.get('content') or '')))}")
+    if item.get("last_error"):
+        lines.append(f"- 上次失败原因：{item.get('last_error')}")
+    if item.get("note"):
+        lines.append(f"- 备注：{item.get('note')}")
+    if item.get("result"):
+        lines.append(f"- 处理结果：{str(item.get('result'))[:800]}")
+    lines.append("")
+    lines.append("## 正文")
+    content = str(args.get("content") or "")
+    if len(content) > 8000:
+        lines.append(content[:8000])
+        lines.append(f"\n...（已截断，完整正文 {len(content)} 字，见 .review/ 档案）")
+    else:
+        lines.append(content)
+    if item.get("status") == "pending":
+        lines.append("")
+        lines.append("## 可执行动作")
+        lines.append(f"- 批准：memory_review(action=\"approve\", item_id=\"{item.get('id', '')}\")")
+        lines.append(f"- 拒绝：memory_review(action=\"reject\", item_id=\"{item.get('id', '')}\", note=\"原因\")")
+        lines.append("- 合并到既有条目：memory_review(action=\"merge\", item_id=\"...\", target=\"标题\")")
+        lines.append("- 替代旧条目：memory_review(action=\"supersede\", item_id=\"...\", target=\"旧标题\")")
+    return "\n".join(lines)
+
+
+def _review_do_approve(item_id: str, note: str | None) -> str:
+    _path, item, err = rq.claim(MEMORY_DIR, item_id)
+    if err:
+        return f"错误：{err}"
+    assert item is not None
+    tool = str(item.get("tool") or "")
+    args = item.get("args") if isinstance(item.get("args"), dict) else {}
+    result = _review_write_now(tool, args)
+    failed = _review_looks_failed(result)
+    if failed:
+        marked = rq.record_error(MEMORY_DIR, item_id, item, failed)
+        rq.release(MEMORY_DIR, item_id, marked)
+        rq.append_audit(MEMORY_DIR, {
+            "at": rq._now(), "action": "approve_failed", "item_id": item_id,
+            "status": "pending", "tool": tool, "title": args.get("title"),
+            "note": note, "actor": rq.actor(), "result_preview": failed[:500],
+        })
+        return f"未写入（条目仍在待审队列，ID={item_id}）：\n{failed}"
+    post = _review_post_light(str(args.get("title") or ""))
+    rq.finish(MEMORY_DIR, item_id, item, "approved", action="approve",
+              note=note, result=str(result), extra={"post_check": post})
+    return f"已批准入库（ID={item_id}）\n{result}\n库后检查：{post}"
+
+
+def _review_do_reject(item_id: str, reason: str | None) -> str:
+    _path, item, err = rq.claim(MEMORY_DIR, item_id)
+    if err:
+        return f"错误：{err}"
+    assert item is not None
+    args = item.get("args") if isinstance(item.get("args"), dict) else {}
+    rq.finish(MEMORY_DIR, item_id, item, "rejected", action="reject",
+              note=reason or "", result="已拒绝，未写入记忆库")
+    return f"已拒绝（ID={item_id}），标题 '{args.get('title', '')}' 未写入记忆库。"
+
+
+def _review_do_merge(item_id: str, target: str | None, note: str | None) -> str:
+    _path, item, err = rq.claim(MEMORY_DIR, item_id)
+    if err:
+        return f"错误：{err}"
+    assert item is not None
+    args = item.get("args") if isinstance(item.get("args"), dict) else {}
+    try:
+        target_path, actual_target = _review_find_target(target)
+        if target_path is None:
+            rq.release(MEMORY_DIR, item_id, item)
+            return f"错误：找不到合并目标条目 '{target or ''}'。条目仍在待审队列（ID={item_id}）。"
+        meta_t, body_t = _load_memory(target_path)
+        pending_content = str(args.get("content") or "").strip()
+        if not pending_content:
+            rq.release(MEMORY_DIR, item_id, item)
+            return "错误：待审条目正文为空，无法合并。"
+        if pending_content in body_t:
+            rq.release(MEMORY_DIR, item_id, item)
+            return f"错误：目标条目 [[{actual_target}]] 已包含相同正文，未重复合并。"
+        merged_tags = list(dict.fromkeys(
+            list(_entry_tags(meta_t)) + list(args.get("tags") or [])))
+        block = (f"\n\n---\n\n> 合并自待审条目 {item_id}"
+                 + (f"（{note}）" if note else "") + "\n\n" + pending_content + "\n")
+        merged_content = body_t.rstrip() + block
+        write_args = {
+            "title": actual_target,
+            "content": merged_content,
+            "tags": merged_tags,
+            "source": args.get("source") or meta_t.get("source"),
+            "summary": meta_t.get("summary"),
+            "tier": meta_t.get("tier"),
+            "mem_type": meta_t.get("type"),
+            "confidence": meta_t.get("confidence"),
+            "verified": meta_t.get("verified"),
+            "scope": meta_t.get("scope"),
+            "project": meta_t.get("project"),
+            "source_context": args.get("source_context") or meta_t.get("source_context"),
+            "security": meta_t.get("security"),
+            "clearance": meta_t.get("clearance"),
+        }
+        result = _review_write_now("memory_write", write_args)
+        failed = _review_looks_failed(result)
+        if failed:
+            marked = rq.record_error(MEMORY_DIR, item_id, item, failed)
+            rq.release(MEMORY_DIR, item_id, marked)
+            return f"合并失败（条目仍在待审队列，ID={item_id}）：\n{failed}"
+        post = _review_post_light(actual_target)
+        rq.finish(MEMORY_DIR, item_id, item, "merged", action="merge", note=note,
+                  target=actual_target, result=str(result), extra={"post_check": post})
+        return (f"已合并入 [[{actual_target}]]（ID={item_id}）\n{result}\n"
+                f"库后检查：{post}\n待审条目本身未另建新条目。")
+    except Exception as exc:
+        rq.release(MEMORY_DIR, item_id, item)
+        return f"错误：合并过程异常（{exc}），条目已退回待审队列（ID={item_id}）。"
+
+
+def _review_do_supersede(item_id: str, target: str | None, note: str | None) -> str:
+    _path, item, err = rq.claim(MEMORY_DIR, item_id)
+    if err:
+        return f"错误：{err}"
+    assert item is not None
+    args = dict(item.get("args") if isinstance(item.get("args"), dict) else {})
+    old_path, actual_old = _review_find_target(target)
+    if old_path is None:
+        rq.release(MEMORY_DIR, item_id, item)
+        return f"错误：找不到被替代的旧条目 '{target or ''}'。条目仍在待审队列（ID={item_id}）。"
+    new_title = str(args.get("title") or "")
+    if new_title.rsplit("/", 1)[-1].strip() == actual_old:
+        rq.release(MEMORY_DIR, item_id, item)
+        return "错误：待审条目与旧条目同名；同名更新请用 approve，不要用 supersede。"
+    args["supersedes"] = actual_old
+    result = _review_write_now(str(item.get("tool") or ""), args)
+    failed = _review_looks_failed(result)
+    if failed:
+        marked = rq.record_error(MEMORY_DIR, item_id, item, failed)
+        rq.release(MEMORY_DIR, item_id, marked)
+        return f"替代写入失败（条目仍在待审队列，ID={item_id}）：\n{failed}"
+    try:
+        old_result = memory_update_metadata(actual_old, status="deprecated")
+    except Exception as exc:
+        old_result = f"旧条目状态更新异常：{exc}"
+    post = _review_post_light(new_title)
+    rq.finish(MEMORY_DIR, item_id, item, "superseded", action="supersede", note=note,
+              target=actual_old, result=str(result),
+              extra={"post_check": post, "old_update": old_result})
+    return (f"已批准并替代旧条目 [[{actual_old}]]（ID={item_id}）\n{result}\n"
+            f"旧条目处理：{old_result}\n库后检查：{post}")
+
+
+def _tidy_scan() -> dict[str, Any]:
+    entries = [e for e in _iter_entries() if _can_read(e[1])]
+    dirs = _known_dirs()
+    archive = MEMORY_DIR / ".archive"
+    all_titles: set[str] = set()
+    for d in ([MEMORY_DIR, archive] if archive.exists() else [MEMORY_DIR]):
+        for f in _iter_md_files(d):
+            try:
+                m, _body = _load_memory(f)
+            except Exception:
+                continue
+            if not _can_read(m):
+                continue
+            all_titles.add(_entry_title(m, f))
+            all_titles.add(f.stem)
+    report: dict[str, Any] = {
+        "entries": len(entries), "unclassified": [], "empty_shells": [],
+        "dead_links": [], "p1_issues": [], "missing_meta": [],
+        "stale_index": 0, "unindexed": 0,
+    }
+    placeholders = {"X", "XX", "XXX", "笔记名", "示例", "example", "placeholder", "Placeholder"}
+    for path, meta, body in entries:
+        title = _entry_title(meta, path)
+        tags = _entry_tags(meta)
+        try:
+            rel = path.relative_to(MEMORY_DIR).as_posix()
+        except ValueError:
+            rel = path.name
+        top = rel.split("/", 1)[0] if "/" in rel else ""
+        try:
+            suggest = _suggest_dir(title, tags, dirs)
+        except Exception:
+            suggest = None
+        if suggest and top != suggest:
+            report["unclassified"].append(f"{title} -> {suggest}/")
+        if not body.strip():
+            report["empty_shells"].append(title)
+        missing = []
+        if not str(meta.get("source") or "").strip():
+            missing.append("source")
+        if not tags:
+            missing.append("tags")
+        if missing:
+            report["missing_meta"].append(f"{title}：缺 {'/'.join(missing)}")
+        body_no_code = re.sub(r"```.*?```", "", body, flags=re.DOTALL)
+        body_no_code = re.sub(r"~~~.*?~~~", "", body_no_code, flags=re.DOTALL)
+        for link in _extract_wiki_links(body_no_code):
+            if link in placeholders:
+                continue
+            if link != title and link not in all_titles:
+                report["dead_links"].append(f"{title} -> [[{link}]]")
+        sup = str(meta.get("supersedes") or "").strip()
+        if sup:
+            if sup == title:
+                report["p1_issues"].append(f"{title}：supersedes 指向自身")
+            elif sup not in all_titles:
+                report["p1_issues"].append(f"{title}：supersedes 指向不存在的 '{sup}'")
+        if meta.get("scope", DEFAULT_SCOPE) == "project" and not str(meta.get("project") or "").strip():
+            report["p1_issues"].append(f"{title}：scope=project 但缺 project")
+    try:
+        if _IDX_FILE.exists():
+            conn = midx.connect(_IDX_FILE)
+            try:
+                idx = {r["relpath"] for r in midx.iter_all(conn)}
+            finally:
+                midx.close(conn)
+            disk: set[str] = set()
+            for d in ([MEMORY_DIR, archive] if archive.exists() else [MEMORY_DIR]):
+                for f in _iter_md_files(d):
+                    try:
+                        disk.add(f.relative_to(MEMORY_DIR).as_posix())
+                    except ValueError:
+                        pass
+            report["stale_index"] = len(idx - disk)
+            report["unindexed"] = len(disk - idx)
+    except Exception as exc:
+        report["index_error"] = str(exc)
+    return report
+
+
+def _tidy_report(apply: bool, limit: int) -> str:
+    rep = _tidy_scan()
+    pend = rq.pending_count(MEMORY_DIR)
+    lines = [f"# 库后整理报告（{'执行' if apply else '预览'}）", ""]
+    lines.append(f"- 扫描条目：{rep['entries']} 条")
+    lines.append(f"- 待审队列：{pend} 条" + ("（用 memory_review(action=\"list\") 处理）" if pend else ""))
+    lines.append(f"- 索引漂移：stale {rep['stale_index']} / unindexed {rep['unindexed']}")
+    if rep.get("index_error"):
+        lines.append(f"- 索引检查异常：{rep['index_error']}")
+    sections = [("归类建议", rep["unclassified"]), ("空壳条目", rep["empty_shells"]),
+                ("死链", rep["dead_links"]), ("生命周期/字段问题", rep["p1_issues"]),
+                ("元数据缺失", rep["missing_meta"])]
+    for head, items in sections:
+        lines.append("")
+        lines.append(f"## {head}（{len(items)}）")
+        if items:
+            for it in items[:limit]:
+                lines.append(f"- {it}")
+            if len(items) > limit:
+                lines.append(f"- ... 共 {len(items)} 条，显示前 {limit} 条")
+        else:
+            lines.append("- 无")
+    lines.append("")
+    lines.append("## 处理结果")
+    if apply:
+        done_notes: list[str] = []
+        try:
+            _refresh_index()
+            done_notes.append("MOC 索引已刷新")
+        except Exception as exc:
+            done_notes.append(f"MOC 索引刷新失败：{exc}")
+        if rep["stale_index"] or rep["unindexed"]:
+            try:
+                _rebuild_index()
+                done_notes.append("SQLite 索引已全量重建")
+            except Exception as exc:
+                done_notes.append(f"SQLite 索引重建失败：{exc}")
+        else:
+            done_notes.append("SQLite 索引无需重建")
+        try:
+            rq.append_audit(MEMORY_DIR, {
+                "at": rq._now(), "action": "tidy_apply", "status": "done",
+                "actor": rq.actor(),
+                "note": (f"entries={rep['entries']} pending={pend} "
+                         f"stale={rep['stale_index']} unindexed={rep['unindexed']}"),
+            })
+        except Exception:
+            pass
+        lines.extend(f"- {n}" for n in done_notes)
+        lines.append("- 归类/死链/空壳/元数据问题只报告不自动改写；需逐条确认后改正文或送审。")
+    else:
+        lines.append("- 预览模式未做任何修改；传 apply=True 可执行安全整理（刷新/重建索引）。")
+    return "\n".join(lines)
+
 _RO = ToolAnnotations(readOnlyHint=True, destructiveHint=False,
                       idempotentHint=True, openWorldHint=False)
 _WRITE = ToolAnnotations(readOnlyHint=False, destructiveHint=False,
@@ -2448,6 +2939,29 @@ def memory_write(title: str, content: str, tags: list[str] | None = None, source
     # source_context 未显式给出时回落环境变量（各客户端可在自己的 MCP 配置里设定）
     if source_context is None:
         source_context = os.environ.get("AI_MEMORY_SOURCE_CONTEXT") or None
+
+    # 入库审核闸门（2026-12-22）：开启全量审核时只入待审队列，不直接写库
+    if _review_active():
+        return _review_gate("memory_write", {
+            "title": title,
+            "content": content,
+            "tags": list(tags),
+            "source": source,
+            "summary": summary,
+            "tier": tier,
+            "mem_type": mem_type,
+            "confidence": confidence,
+            "verified": verified,
+            "scope": scope,
+            "project": project,
+            "status": status,
+            "supersedes": supersedes,
+            "conflicts": list(conflicts) if conflicts is not None else None,
+            "source_context": source_context,
+            "security": security,
+            "clearance": clearance,
+            "expected_version": expected_version,
+        })
 
     # auto-generate summary from first 100 chars of content if not provided
     if not summary:
@@ -2794,6 +3308,35 @@ def memory_commit(title: str, content: str, timeline_summary: str | None = None,
     if timeline_summary is not None and not timeline_summary.strip():
         return "错误：timeline_summary 不能为空。"
 
+    # 入库审核闸门（2026-12-22）：全量审核时提交与时间线同步整体进待审队列
+    if _review_active():
+        return _review_gate("memory_commit", {
+            "title": title,
+            "content": content,
+            "timeline_summary": timeline_summary,
+            "project_name": project_name,
+            "project_status": project_status,
+            "project_focus": project_focus,
+            "tags": list(tags) if tags is not None else None,
+            "source": source,
+            "summary": summary,
+            "tier": tier,
+            "mem_type": mem_type,
+            "confidence": confidence,
+            "verified": verified,
+            "scope": scope,
+            "project": project,
+            "status": status,
+            "supersedes": supersedes,
+            "conflicts": list(conflicts) if conflicts is not None else None,
+            "source_context": (source_context
+                               or os.environ.get("AI_MEMORY_SOURCE_CONTEXT") or None),
+            "security": security,
+            "clearance": clearance,
+            "expected_version": expected_version,
+            "duplicate_reviewed": duplicate_reviewed,
+        })
+
     locked = _acquire_lock()
     if not locked:
         return "错误：无法取得记忆库写锁，未写入。"
@@ -2949,6 +3492,108 @@ def memory_commit(title: str, content: str, timeline_summary: str | None = None,
     finally:
         _flush_access_counts()
         _release_lock()
+
+@mcp.tool(annotations=_WRITE_NONIDEM)
+@_owner_gate
+def memory_review(action: str = "list", item_id: str | None = None,
+                  note: str | None = None, target: str | None = None,
+                  limit: int = 20) -> str:
+    """严格入库审核队列（2026-12-22）：查看、批准、拒绝、合并、替代与审计。
+
+    开启条件：环境变量 ``AI_MEMORY_REVIEW_MODE=all``（默认 off）。开启后
+    ``memory_write`` / ``memory_commit`` 不再直接写库，而是把条目放进 vault 根
+    的隐藏暂存区 ``.review/``（不进检索/双链/索引），由本工具处理：
+
+    - ``action="list"``：列出待审条目（ID、标题、预检告警）
+    - ``action="show"``：查看完整正文、预检（重复/冲突/同名覆盖/安全定级/归类）
+    - ``action="approve"``：批准并按原参数入库（写后自动刷新索引）
+    - ``action="reject"``：拒绝，不写入记忆库（可附 note 原因）
+    - ``action="merge"``：把待审正文合并进指定既有条目（target=目标标题）
+    - ``action="supersede"``：批准并把指定旧条目改为 deprecated（target=旧标题）
+    - ``action="audit"``：查看最近审计记录（批准/拒绝/合并/替代/失败）
+
+    所有动作都要求 owner 权级；每次处理都会写入 ``.review/audit.jsonl``，
+    被拒/已处理条目保留在 ``.review/done/`` 供追溯。
+    """
+    act = (action or "").strip().lower()
+    if act in ("", "list"):
+        all_items = rq.list_pending(MEMORY_DIR, limit=0)
+        if not all_items:
+            return f"没有待审核条目（审核模式：{rq.review_mode()}）。"
+        show = all_items[:max(limit, 1)]
+        lines = [f"待审核条目：{len(all_items)} 条（审核模式：{rq.review_mode()}）"]
+        for it in show:
+            args = it.get("args") if isinstance(it.get("args"), dict) else {}
+            pre = it.get("precheck") if isinstance(it.get("precheck"), dict) else {}
+            flags = "；".join(_review_flags(pre)) or "无告警"
+            lines.append(f"- {it.get('id')} | {args.get('title', '')} | {it.get('tool')}"
+                         f" | {it.get('created_at', '')} | {flags}")
+        if len(all_items) > len(show):
+            lines.append(f"- ... 共 {len(all_items)} 条，显示前 {len(show)} 条")
+        lines.append("查看详情：memory_review(action=\"show\", item_id=\"...\")")
+        return "\n".join(lines)
+    if act == "audit":
+        entries = rq.audit_tail(MEMORY_DIR, limit=max(limit, 1))
+        if not entries:
+            return "暂无审核审计记录。"
+        lines = [f"审核审计（最近 {len(entries)} 条）"]
+        for e in entries:
+            lines.append(
+                f"- {e.get('at', '')} | {e.get('action', '')} | {e.get('item_id', '-')}"
+                f" | {e.get('title') or '-'} | {e.get('note') or ''} | by {e.get('actor', '')}")
+        return "\n".join(lines)
+    if act == "show":
+        item, err = rq.load_item(MEMORY_DIR, item_id or "")
+        if err:
+            return f"错误：{err}"
+        assert item is not None
+        return _review_show_text(item)
+    if act == "approve":
+        if not rq.valid_id(item_id):
+            return "错误：审核 ID 格式非法"
+        return _review_do_approve(item_id or "", note)
+    if act == "reject":
+        if not rq.valid_id(item_id):
+            return "错误：审核 ID 格式非法"
+        return _review_do_reject(item_id or "", note)
+    if act == "merge":
+        if not rq.valid_id(item_id):
+            return "错误：审核 ID 格式非法"
+        if not target or not target.strip():
+            return "错误：merge 需要 target（目标条目标题）"
+        return _review_do_merge(item_id or "", target, note)
+    if act == "supersede":
+        if not rq.valid_id(item_id):
+            return "错误：审核 ID 格式非法"
+        if not target or not target.strip():
+            return "错误：supersede 需要 target（被替代的旧条目标题）"
+        return _review_do_supersede(item_id or "", target, note)
+    return (f"错误：未知 action '{action}'。可用："
+            "list / show / approve / reject / merge / supersede / audit。")
+
+
+@mcp.tool(annotations=_WRITE)
+@_owner_gate
+def memory_tidy(apply: bool = False, limit: int = 20) -> str:
+    """库后整理（2026-12-22）：预览/执行安全的库后维护。
+
+    扫描并报告：归类建议、空壳条目、死链、生命周期/字段问题、元数据缺失、
+    SQLite 索引漂移、待审队列数量。默认 ``apply=False`` 纯预览、不写任何数据。
+
+    ``apply=True`` 只执行**安全整理**：刷新 MOC 索引；若 SQLite 索引与磁盘有
+    漂移则全量重建（索引是派生缓存，md 仍是唯一事实源）。归类、死链、空壳、
+    元数据缺失等只报告、不自动改写正文/移动文件，避免静默改坏笔记。
+    """
+    if not apply:
+        return _tidy_report(False, max(limit, 1))
+    locked = _acquire_lock()
+    if not locked:
+        return "错误：无法取得记忆库写锁，未执行库后整理。"
+    try:
+        return _tidy_report(True, max(limit, 1))
+    finally:
+        _release_lock()
+
 
 # 2026-09-06 links 优化（Step4）：memory_read 只回检索必需的核心元数据，
 # 不再回传 links/version 等（links 已取消持久化，即使历史文件残留也不输出）。

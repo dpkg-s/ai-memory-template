@@ -55,7 +55,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 AGGREGATOR = "server"
 LEAF_MODULES = {"access_rules", "locks", "memory_config", "memory_index", "metrics",
-                "text_utils", "yaml_io"}
+                "review_queue", "text_utils", "yaml_io"}
 # 装配/入口层（v3 阶段 1，2026-10-13）：**不被 server import**，而是反过来 import
 # server（serve_http = HTTP 入口）或只 import mcp（transport_http = 纯装配）。
 # 单列一类，是因为 I5a「server 必须 import 全部叶子」对它们不成立 —— 它们刻意

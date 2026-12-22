@@ -2,7 +2,7 @@
 """工具权限声明门禁 + 间接泄露面测试（A/B 两项）。
 
 覆盖:
-    A. 声明表自检：26 只工具全部合规、豁免表不腐化、注入假工具能被拦住
+    A. 声明表自检：27 只工具全部合规、豁免表不腐化、注入假工具能被拦住
        （含 strict 抛错 / warn 放行两种模式）
     B. 门禁真实生效：受限视野下 12 只 owner 专有工具整只不可用，且拒绝后
        不产生副作用（不是「先执行再报错」）
@@ -133,6 +133,28 @@ check("B6 底层诊断工具挂了门 -> 合规",
 
 check("B7 普通只读工具不加额外约束（不过度约束）",
       server._gate_violation("memory_read", server._RO, _fake_readonly) is None)
+
+# B14~B17（P0-A fail-closed）：annotations 缺失 / readOnlyHint 缺失时不得静默放行
+_v = server._gate_violation("memory_new_write", None, _fake_write_plain)
+check("B14 写工具 annotations=None -> 违规（fail-closed）",
+      _v is not None and "annotations" in str(_v), str(_v))
+
+_v = server._gate_violation("memory_read", None, _fake_readonly)
+check("B15 只读工具 annotations=None -> 仍判违规（不落进只读分支）",
+      _v is not None, str(_v))
+
+
+class _NoReadOnlyHint:
+    """有 annotations 对象但缺 readOnlyHint（MCP SDK 默认值即 None）。"""
+
+
+_v = server._gate_violation("memory_new_write", _NoReadOnlyHint(), _fake_write_plain)
+check("B16 readOnlyHint 缺失(None) 的写工具 -> 按写工具判定并拦下",
+      _v is not None and "未挂" in str(_v), str(_v))
+
+_v = server._gate_violation("memory_doctor", None, server._owner_gate(_fake_readonly))
+check("B17 底层诊断工具缺只读标注 -> 违规",
+      _v is not None and "只读" in str(_v), str(_v))
 
 _bad = [fake_tool("memory_new_write", _fake_write_plain, server._WRITE)]
 try:

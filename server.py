@@ -1656,13 +1656,23 @@ def _gate_violation(name: str, annotations: Any, fn: Any) -> str | None:
     """判定单个工具是否违反门禁声明；合规返回 None。
 
     纯判定、不读 vault，故可在模块加载期与单元测试里直接调用。
+
+    fail-closed（P0-A）：只有当 ``annotations.readOnlyHint is True`` 才认定为只读工具。
+    annotations 缺失、或 readOnlyHint 未显式置 True（MCP SDK 的默认值是 None）时，
+    一律按写/破坏性工具走门禁，而不是静默落进只读分支放行。
     """
     if name in _OWNER_ONLY_READ_TOOLS:
+        if getattr(annotations, "readOnlyHint", None) is not True:
+            return (f"{name}: 底层诊断类只读工具未显式标注只读"
+                    "（annotations.readOnlyHint 须为 True，fail-closed）")
         if not _is_owner_gated(fn):
             return (f"{name}: 底层诊断类只读工具必须挂 @_owner_gate"
                     "（它的返回值本身就是情报，无法过滤后仍可用）")
         return None
-    if getattr(annotations, "readOnlyHint", None) is False:
+    if annotations is None:
+        return (f"{name}: 缺少 annotations 声明（readOnlyHint 未知）—— fail-closed 按写工具"
+                "检查：只读工具须显式标注 readOnlyHint=True，写工具须挂 @_owner_gate")
+    if getattr(annotations, "readOnlyHint", None) is not True:
         if name in _TIERED_WRITE_TOOLS:
             if not _calls_tiered_write_guard(fn):
                 return f"{name}: 分级写工具必须调用 _readonly_endpoint 校验写权"

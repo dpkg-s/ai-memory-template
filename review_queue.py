@@ -8,8 +8,12 @@
   - ``auto``：**自动审核为主**（2026-12-22）——``memory_write`` /
     ``memory_commit`` 先过确定性规则引擎 ``auto_decide()``：全部硬规则通过
     则自动放行并写入；命中高置信红线（凭据实值、正文空/控制字符、标题非法）
-    自动拒绝并留档；只有低置信/高影响的例外（疑似重复、同名覆盖、敏感信息、
-    正文过短、预检异常）才入队等人工。
+    自动拒绝并留档；格式类问题（控制字符、标题换行/超长等）先由
+    ``auto_fix_format()`` 自动修复后重审，仍不通过则把原因作为**错误返回给
+    调用方 AI** 修正重试；只有低置信/高影响的例外（疑似重复、同名覆盖、敏感
+    信息、正文过短、预检异常）才入队等人工。
+  - 审核结果是给调用方 AI 的反馈：拒绝返回以 ``错误：`` 开头并附可执行修正
+    提示，而不是静默成功。
   - ``all``：**全量人工审核**——一律只入队不直接写盘，全部由
     ``memory_review(action="approve")`` 处理。
 * **独立暂存区**：待审内容不落入 vault 正文，而是以 JSON 存放在
@@ -40,6 +44,8 @@ REVIEW_MODE_ENV = "AI_MEMORY_REVIEW_MODE"
 
 _ID_RE = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{4}$")
 _CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+# 零宽字符 / 双向控制符 / BOM：AI 或网页复制常见隐形脏字符，与 _CTRL_RE 一起清洗。
+_INVISIBLE_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060\ufeff]")
 _TRUTHY = {"all", "on", "strict", "1", "true", "yes"}
 
 # 自动审核（mode=auto · 标准档）的阈值：模块常量，便于单测与后续调参。
@@ -68,6 +74,33 @@ def review_enabled() -> bool:
 def has_control_chars(text: str) -> bool:
     """正文是否含除 \\t \\n \\r 之外的控制字符（结构校验用）。"""
     return bool(_CTRL_RE.search(str(text or "")))
+
+
+def auto_fix_format(title: str, content: str) -> tuple[str, str, list[str]]:
+    """自动修复**格式类**问题（不改语义）：返回 ``(新标题, 新正文, 修复项)``。
+
+    覆盖的高置信可修项：
+      * 标题：去控制字符/隐形字符、换行与连续空白折叠为单空格、截断至
+        ``AUTO_MAX_TITLE_CHARS``；过短/为空不臆造，交由拒绝报错给 AI。
+      * 正文：去控制字符与零宽/双向控制符；去首尾空白。
+    修复项为空表示无需修复。凭据实值等语义红线不在此处理。
+    """
+    fixes: list[str] = []
+    t0 = str(title or "")
+    t = _INVISIBLE_RE.sub("", _CTRL_RE.sub("", t0))
+    t = re.sub(r"[\r\n\t]+", " ", t)
+    t = re.sub(r" {2,}", " ", t).strip()
+    if t != t0:
+        fixes.append("标题去控制/换行/多余空白")
+    if len(t) > AUTO_MAX_TITLE_CHARS:
+        t = t[:AUTO_MAX_TITLE_CHARS].rstrip()
+        fixes.append(f"标题截断至 {AUTO_MAX_TITLE_CHARS} 字")
+
+    c0 = str(content or "")
+    c = _INVISIBLE_RE.sub("", _CTRL_RE.sub("", c0)).strip()
+    if c != c0:
+        fixes.append("正文去控制/隐形字符并去首尾空白")
+    return t, c, fixes
 
 
 def actor() -> str:
@@ -286,9 +319,10 @@ def auto_decide(precheck: dict[str, Any], tool: str = "") -> dict[str, Any]:
     if pre.get("bad_chars"):
         reject.append("正文含控制字符")
     if (not title or len(title) > AUTO_MAX_TITLE_CHARS
-            or "\n" in title or "\r" in title):
+            or "\n" in title or "\r" in title
+            or has_control_chars(title) or _INVISIBLE_RE.search(title)):
         reject.append(
-            f"标题非法（空 / 超过 {AUTO_MAX_TITLE_CHARS} 字 / 含换行）")
+            f"标题非法（空 / 超过 {AUTO_MAX_TITLE_CHARS} 字 / 含换行或控制字符）")
     if sec == "secret":
         reject.append("疑似凭据实值（安全定级 secret），凭据类内容不得入库")
 

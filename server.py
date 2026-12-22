@@ -2404,47 +2404,99 @@ def _review_gate(tool: str, args: dict[str, Any]) -> str:
     )
 
 
+def _review_fix_hint(reasons: list[str]) -> str:
+    """按拒绝原因生成给调用方 AI 的可执行修正提示（返回错误正文用）。"""
+    hints: list[str] = []
+    text = "；".join(reasons)
+    if "标题" in text:
+        hints.append(f"提供 1–{rq.AUTO_MAX_TITLE_CHARS} 字单行标题（不含换行）")
+    if "正文为空" in text:
+        hints.append("提供非空正文")
+    if "控制字符" in text:
+        hints.append("移除正文中的控制字符")
+    if "凭据实值" in text or "secret" in text:
+        hints.append("凭据实值不得入库，改用占位符或仅记录凭据所在位置")
+    hints.append("修正后重新调用本工具")
+    return "；".join(dict.fromkeys(hints))
+
+
 def _review_gate_auto(tool: str, args: dict[str, Any], pre: dict[str, Any]) -> str:
-    """自动审核闸门（AI_MEMORY_REVIEW_MODE=auto）：自动放行 / 自动拒绝 / 例外转人工。"""
+    """自动审核闸门（AI_MEMORY_REVIEW_MODE=auto）：自动放行 / 自动拒绝 / 例外转人工。
+
+    拒绝路径的两段处理：
+      1. 格式类问题先由 ``rq.auto_fix_format()`` 自动修复并重审（不改语义）；
+      2. 仍不通过（或凭据实值等不可修红线）→ 留档并把**错误**返回给调用方
+         AI（``错误：...`` + 原因 + 修正提示），由 AI 修正后重试，而不是静默
+         当作成功返回。
+    """
     title = str(args.get("title") or "")
+    args = dict(args)
     verdict = rq.auto_decide(pre, tool)
     decision = str(verdict.get("decision") or "")
     reasons = [str(r) for r in (verdict.get("reasons") or [])]
-    reason_text = "；".join(reasons) or "无"
+    fixes: list[str] = []
 
+    # 格式类红线先自动修复后重审；凭据实值等语义红线不自动改
+    if decision == "reject" and not any("凭据实值" in r for r in reasons):
+        new_title, new_content, fixes = rq.auto_fix_format(
+            args.get("title"), args.get("content"))
+        if fixes:
+            args["title"] = new_title
+            args["content"] = new_content
+            title = new_title
+            pre = _review_precheck(new_title, new_content, args.get("tags"))
+            verdict = rq.auto_decide(pre, tool)
+            decision = str(verdict.get("decision") or "")
+            reasons = [str(r) for r in (verdict.get("reasons") or [])]
+            rq.append_auto_audit(MEMORY_DIR, action="auto_format_fix", tool=tool,
+                                 title=title, note="；".join(fixes))
+
+    reason_text = "；".join(reasons) or "无"
     if decision == "approve":
         result = _review_write_now(tool, args)
         failed = _review_looks_failed(result)
+        audit_note = (f"自动修复（{'；'.join(fixes)}）后{reason_text}"
+                      if fixes else reason_text)
         if failed:
             rq.append_auto_audit(MEMORY_DIR, action="auto_approve_failed", tool=tool,
-                                 title=title, note=reason_text, result_preview=failed)
+                                 title=title, note=audit_note, result_preview=failed)
             return f"错误：自动审核通过但写入失败，未写入记忆库：{failed}"
         post = _review_post_light(title)
         rq.append_auto_audit(MEMORY_DIR, action="auto_approve", tool=tool,
-                             title=title, note=reason_text, result_preview=str(result))
+                             title=title, note=audit_note, result_preview=str(result))
+        prefix = (f"[入库审核] 自动修复格式（{'；'.join(fixes)}）后自动通过"
+                  if fixes else "[入库审核] 自动通过")
         return (f"{result}\n"
-                f"[入库审核] 自动通过（{reason_text}）；库后检查：{post}")
+                f"{prefix}（{reason_text}）；库后检查：{post}")
 
     if decision == "reject":
+        hint = _review_fix_hint(reasons)
         item_id = ""
         try:
             item_id, item = rq.enqueue(MEMORY_DIR, tool, args, pre)
             rq.finish(MEMORY_DIR, item_id, item, "rejected", action="auto_reject",
                       note=reason_text, result="自动审核拒绝，未写入记忆库",
-                      extra={"decided_by": "auto-review"})
+                      extra={"decided_by": "auto-review",
+                             "auto_fixes": fixes})
         except Exception as exc:
             rq.append_auto_audit(MEMORY_DIR, action="auto_reject", tool=tool,
                                  title=title, note=f"{reason_text}（留档异常：{exc}）")
-            return (f"已自动拒绝入库：{reason_text}\n"
-                    f"未写入记忆库（留档异常：{exc}）。")
-        return (f"已自动拒绝入库（审核 ID：{item_id}），未写入记忆库。\n"
-                f"拒绝原因：{reason_text}\n"
-                f"档案：.review/done/（action=auto_reject）；如属误判请修正内容后重写。")
+            return (f"错误：入库自动审核未通过，未写入记忆库：{reason_text}"
+                    f"（留档异常：{exc}）。请修正后重试：{hint}。")
+        fixed_note = (f"- 已尝试自动修复：{'；'.join(fixes)}（仍未通过）\n"
+                      if fixes else "")
+        return (f"错误：入库自动审核未通过，未写入记忆库（审核 ID：{item_id}）\n"
+                f"- 拒绝原因：{reason_text}\n"
+                f"{fixed_note}"
+                f"- 修正建议：{hint}\n"
+                f"- 留档：.review/done/{item_id}.json（action=auto_reject）")
 
     # decision == escalate：只有例外才转人工
     pre = dict(pre)
     pre["auto_decision"] = "escalate"
     pre["auto_reasons"] = reasons
+    if fixes:
+        pre["auto_fixes"] = fixes
     try:
         item_id, _item = rq.enqueue(MEMORY_DIR, tool, args, pre)
     except Exception as exc:

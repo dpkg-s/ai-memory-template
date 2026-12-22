@@ -274,8 +274,9 @@ def main() -> int:
     sec_body = "调试时把密钥贴在这里 sk-ABCDEFGHIJKLMNOPQRSTUVWX123456 不该入库，正文够长。"
     out_sec = server.memory_write("自动_凭据条目", sec_body, tags=["auto-test"])
     sec_id = extract_id(out_sec)
-    check("M4 凭据实值自动拒绝",
-          "已自动拒绝入库" in out_sec and find_entry("自动_凭据条目")[0] is None,
+    check("M4 凭据实值自动拒绝且返回错误给 AI",
+          out_sec.startswith("错误：") and "凭据实值" in out_sec
+          and "修正后重新调用" in out_sec and find_entry("自动_凭据条目")[0] is None,
           out_sec[:240])
     sec_done = ROOT / ".review" / "done" / f"{sec_id}.json"
     check("M5 拒绝档案进 done 且状态 rejected",
@@ -331,10 +332,14 @@ def main() -> int:
     out_ctl = server.memory_write("自动_控制字符", "正文夹带控制字符 " + chr(1)
                                   + " 后面是足够长度的正常说明文字用于通过体量校验。")
     ctl_id = extract_id(out_ctl)
-    check("M16 控制字符自动拒绝",
-          "已自动拒绝入库" in out_ctl and "控制字符" in out_ctl and ctl_id is not None,
-          out_ctl[:200])
-    check("M17 拒绝后 pending 仍不增", rq.pending_count(ROOT) == pending_before)
+    check("M16 控制字符自动修复后放行（不再直接拒绝）",
+          "自动修复格式" in out_ctl and "自动通过" in out_ctl
+          and find_entry("自动_控制字符")[0] is not None,
+          out_ctl[:240])
+    check("M17 修复放行留痕 auto_format_fix 且 pending 不增",
+          any(a.get("action") == "auto_format_fix" and a.get("title") == "自动_控制字符"
+              for a in rq.audit_tail(ROOT, limit=20))
+          and rq.pending_count(ROOT) == pending_before)
 
     out_cm = server.memory_commit("自动_提交条目",
                                   "通过 memory_commit 写入的自动审核合格正文，长度充足且无重复内容。",
@@ -375,6 +380,42 @@ def main() -> int:
                               "bad_chars": False, "duplicate_hints": [], "same_title": [],
                               "access_suggestion": {"security": "internal"}})
     check("M24 纯函数：正文过短 → escalate", v_short.get("decision") == "escalate")
+
+    # 格式自动修复 auto_fix_format（纯函数）
+    ft, fc, ff = rq.auto_fix_format("  标题\n换行\u200b  " + "长" * 130,
+                                    "  正文\x01\u200b 内容  ")
+    check("M25 纯函数：格式修复清洗控制/零宽/换行并截断标题",
+          "\n" not in ft and "\u200b" not in ft and len(ft) <= rq.AUTO_MAX_TITLE_CHARS
+          and "\x01" not in fc and "\u200b" not in fc and fc == fc.strip()
+          and len(ff) >= 2, f"{ft!r} {fc!r} {ff}")
+    t_clean, c_clean, f_clean = rq.auto_fix_format("干净标题", "干净正文")
+    check("M26 纯函数：干净输入不改动、修复项为空",
+          t_clean == "干净标题" and c_clean == "干净正文" and f_clean == [])
+
+    # 标题换行 + 超长 → 自动修复后放行
+    raw_title = "自动_标题修复\n" + "超长标题片段" * 28
+    fixed_title = rq.auto_fix_format(raw_title, "")[0]
+    out_titlefix = server.memory_write(
+        raw_title, "标题含换行且超过上限，自动修复清洗后应可入库，正文长度充足。",
+        tags=["auto-test"])
+    check("M27 标题换行/超长自动修复后放行",
+          "自动修复格式" in out_titlefix and "自动通过" in out_titlefix
+          and find_entry(fixed_title)[0] is not None, out_titlefix[:240])
+
+    # 修复后仍不可修（标题只剩控制字符 → 清洗后为空）→ 返回错误给 AI
+    out_badtitle = server.memory_write("\x01\x02", "标题只含控制字符，清洗后为空，"
+                                                 "应返回错误给调用方 AI 而不是写库。",
+                                       tags=["auto-test"])
+    check("M28 不可修复仍返回错误给 AI 并提示修正",
+          out_badtitle.startswith("错误：") and "标题" in out_badtitle
+          and "修正后重新调用" in out_badtitle, out_badtitle[:240])
+
+    # 正文仅控制字符 → 修复后为空 → 返回错误
+    out_badbody = server.memory_write("自动_空正文修复", "\x01\x02\x03\x04",
+                                      tags=["auto-test"])
+    check("M29 正文清洗后为空仍返回错误给 AI",
+          out_badbody.startswith("错误：") and "正文为空" in out_badbody,
+          out_badbody[:200])
 
     print("\n==== 结果: %d passed / %d failed ====" % (len(_passed), len(_failed)))
     if _failed:

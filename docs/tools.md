@@ -13,7 +13,7 @@
 | `memory_read` | `(title, max_chars=None, output_format=None)` | 按标题精确读取（含文件名回退，含 `permalink` 与文件名 stem 回退，可命中 `.archive`）。`max_chars` 省略时取 `memory.toml` 的 `body_truncate_chars`（内置 8000），`0` = 取全文；`output_format="json"` 可拿结构化输出 |
 | `memory_delete` | `(title, trash=True, purge=False, empty_trash=False)` | 删除。默认软删到 `.trash/` 可恢复，`purge=True` 永久删除，`empty_trash=True` 清空回收站 |
 | `memory_update_metadata` | `(title, tier?, tags?, summary?, source?, mem_type?, confidence?, verified?, scope?, project?, status?, supersedes?, conflicts?, source_context?, security?, clearance?)` |
-| `memory_review` | `(action="list", item_id?, note?, target?, limit=20)` | **严格入库审核队列（2026-12-22）**：`AI_MEMORY_REVIEW_MODE=all` 开启后，`memory_write`/`memory_commit` 只入 `.review/` 待审暂存区，不写 vault。`action`：`list`/`show`/`approve`/`reject`/`merge`/`supersede`/`audit`。入队自动做重复、同名覆盖、安全定级、归类预检；批准后写盘并刷新索引，所有动作写入审计。默认 `off` 保持旧行为 |
+| `memory_review` | `(action="list", item_id?, note?, target?, limit=20)` | **入库审核队列（2026-12-22）**，档位由 `AI_MEMORY_REVIEW_MODE` 控制：`auto`（自动审核为主——硬规则全过自动放行，凭据实值/空正文/非法标题自动拒绝并留档，仅重复冲突、同名覆盖、敏感信息、正文过短等例外入 `.review/` 等人工）、`all`（全量人工，一律先入 `.review/` 待审）、`off`（默认，直接写库）。`action`：`list`/`show`/`approve`/`reject`/`merge`/`supersede`/`audit`。所有判定写入 `.review/audit.jsonl`；批准后写盘并刷新索引 |
 | `memory_tidy` | `(apply=False, limit=20)` | **库后整理（2026-12-22）**：预览归类建议、空壳、死链、生命周期/字段问题、元数据缺失与索引漂移；`apply=True` 只执行安全整理（刷新 MOC 索引，必要时重建 SQLite 索引），不改写正文 | 只改 frontmatter 元数据（含可信度、作用域、生命周期与访问控制字段），不重写正文。传空串 / 空列表可清除 |
 | `memory_recent` | `(days=7, limit=20, output_format=None)` | 列出近 N 天更新的记忆，最新优先 |
 

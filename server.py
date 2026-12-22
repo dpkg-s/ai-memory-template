@@ -2301,11 +2301,13 @@ def _refresh_index() -> None:
 # idempotentHint 表示「重复调用结果相同」：仅 memory_restore 例外 —— 从
 # .archive 移回后再次调用语义不明确（目标位置可能已被新条目占用）。
 # ---- 入库审核 + 库后整理（2026-12-22） ------------------------------------
-# 全量审核由 AI_MEMORY_REVIEW_MODE=all 开启（默认 off，保持既有行为）。
-# 开启后 memory_write / memory_commit 不再直接写库，而是先把条目落到 vault 根
-# 的隐藏暂存区 .review/（已列入 RESERVED_DIRS，不进检索/双链/索引）；由
-# memory_review 工具完成 查看 / 批准 / 拒绝 / 合并 / 替代。批准后仍调用原写入
-# 实现（通过 _REVIEW_BYPASS 绕过闸门），保证分类、索引、时间线与审计一致。
+# 档位由 AI_MEMORY_REVIEW_MODE 控制（默认 off，保持既有行为）：
+#   * auto：自动审核为主 —— 写入先过 rq.auto_decide() 规则引擎：硬规则全过
+#     自动放行；高置信红线自动拒绝并留档；仅低置信/高影响的例外入待审队列。
+#   * all ：全量人工 —— memory_write / memory_commit 一律先入 vault 根的隐藏
+#     暂存区 .review/（已列入 RESERVED_DIRS，不进检索/双链/索引），再由
+#     memory_review 工具 批准/拒绝/合并/替代。批准后仍调用原写入实现（通过
+#     _REVIEW_BYPASS 绕过闸门），保证分类、索引、时间线与审计一致。
 _REVIEW_BYPASS: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "ai_memory_review_bypass", default=False)
 
@@ -2319,6 +2321,7 @@ def _review_precheck(title: str, content: str, tags: list[str] | None) -> dict[s
     pre: dict[str, Any] = {
         "title": title,
         "content_chars": len(content or ""),
+        "bad_chars": rq.has_control_chars(content),
         "duplicate_hints": [],
         "same_title": [],
         "access_suggestion": None,
@@ -2373,6 +2376,8 @@ def _review_flags(pre: dict[str, Any]) -> list[str]:
         flags.append(f"安全定级 {acc.get('security')}")
     if pre.get("dir_suggestion"):
         flags.append(f"建议归类 {pre.get('dir_suggestion')}/")
+    for reason in pre.get("auto_reasons") or []:
+        flags.append(str(reason))
     return flags
 
 
@@ -2380,6 +2385,8 @@ def _review_gate(tool: str, args: dict[str, Any]) -> str:
     title = str(args.get("title") or "")
     content = str(args.get("content") or "")
     pre = _review_precheck(title, content, args.get("tags"))
+    if rq.review_mode() == "auto":
+        return _review_gate_auto(tool, args, pre)
     try:
         item_id, _item = rq.enqueue(MEMORY_DIR, tool, args, pre)
     except Exception as exc:
@@ -2391,6 +2398,65 @@ def _review_gate(tool: str, args: dict[str, Any]) -> str:
         f"- 来源工具：{tool}\n"
         f"- 标题：{title}\n"
         f"- 预检：{flags}\n"
+        f"- 当前待审总数：{rq.pending_count(MEMORY_DIR)}\n"
+        f"下一步：memory_review(action=\"show\", item_id=\"{item_id}\") 查看详情；"
+        f"action=\"approve\" / \"reject\" / \"merge\" / \"supersede\" 处理。"
+    )
+
+
+def _review_gate_auto(tool: str, args: dict[str, Any], pre: dict[str, Any]) -> str:
+    """自动审核闸门（AI_MEMORY_REVIEW_MODE=auto）：自动放行 / 自动拒绝 / 例外转人工。"""
+    title = str(args.get("title") or "")
+    verdict = rq.auto_decide(pre, tool)
+    decision = str(verdict.get("decision") or "")
+    reasons = [str(r) for r in (verdict.get("reasons") or [])]
+    reason_text = "；".join(reasons) or "无"
+
+    if decision == "approve":
+        result = _review_write_now(tool, args)
+        failed = _review_looks_failed(result)
+        if failed:
+            rq.append_auto_audit(MEMORY_DIR, action="auto_approve_failed", tool=tool,
+                                 title=title, note=reason_text, result_preview=failed)
+            return f"错误：自动审核通过但写入失败，未写入记忆库：{failed}"
+        post = _review_post_light(title)
+        rq.append_auto_audit(MEMORY_DIR, action="auto_approve", tool=tool,
+                             title=title, note=reason_text, result_preview=str(result))
+        return (f"{result}\n"
+                f"[入库审核] 自动通过（{reason_text}）；库后检查：{post}")
+
+    if decision == "reject":
+        item_id = ""
+        try:
+            item_id, item = rq.enqueue(MEMORY_DIR, tool, args, pre)
+            rq.finish(MEMORY_DIR, item_id, item, "rejected", action="auto_reject",
+                      note=reason_text, result="自动审核拒绝，未写入记忆库",
+                      extra={"decided_by": "auto-review"})
+        except Exception as exc:
+            rq.append_auto_audit(MEMORY_DIR, action="auto_reject", tool=tool,
+                                 title=title, note=f"{reason_text}（留档异常：{exc}）")
+            return (f"已自动拒绝入库：{reason_text}\n"
+                    f"未写入记忆库（留档异常：{exc}）。")
+        return (f"已自动拒绝入库（审核 ID：{item_id}），未写入记忆库。\n"
+                f"拒绝原因：{reason_text}\n"
+                f"档案：.review/done/（action=auto_reject）；如属误判请修正内容后重写。")
+
+    # decision == escalate：只有例外才转人工
+    pre = dict(pre)
+    pre["auto_decision"] = "escalate"
+    pre["auto_reasons"] = reasons
+    try:
+        item_id, _item = rq.enqueue(MEMORY_DIR, tool, args, pre)
+    except Exception as exc:
+        return f"错误：写入待审核队列失败（{exc}），未写入记忆库。"
+    rq.append_auto_audit(MEMORY_DIR, action="auto_escalate", tool=tool,
+                         title=title, note=reason_text)
+    return (
+        f"自动审核转人工复核（尚未写入记忆库）\n"
+        f"- 审核 ID：{item_id}\n"
+        f"- 来源工具：{tool}\n"
+        f"- 标题：{title}\n"
+        f"- 转人工原因：{reason_text}\n"
         f"- 当前待审总数：{rq.pending_count(MEMORY_DIR)}\n"
         f"下一步：memory_review(action=\"show\", item_id=\"{item_id}\") 查看详情；"
         f"action=\"approve\" / \"reject\" / \"merge\" / \"supersede\" 处理。"
@@ -2483,6 +2549,9 @@ def _review_show_text(item: dict[str, Any]) -> str:
             lines.append(f"- {key}：{val}")
     lines.append("")
     lines.append("## 预检结果")
+    if pre.get("auto_decision"):
+        lines.append(f"- 自动审核：{pre.get('auto_decision')}"
+                     f"（{'；'.join(pre.get('auto_reasons') or [])}）")
     hints = pre.get("duplicate_hints") or []
     if hints:
         lines.append("- 疑似重复/冲突：")
@@ -3498,13 +3567,21 @@ def memory_commit(title: str, content: str, timeline_summary: str | None = None,
 def memory_review(action: str = "list", item_id: str | None = None,
                   note: str | None = None, target: str | None = None,
                   limit: int = 20) -> str:
-    """严格入库审核队列（2026-12-22）：查看、批准、拒绝、合并、替代与审计。
+    """入库审核队列（2026-12-22）：查看、批准、拒绝、合并、替代与审计。
 
-    开启条件：环境变量 ``AI_MEMORY_REVIEW_MODE=all``（默认 off）。开启后
-    ``memory_write`` / ``memory_commit`` 不再直接写库，而是把条目放进 vault 根
-    的隐藏暂存区 ``.review/``（不进检索/双链/索引），由本工具处理：
+    档位由环境变量 ``AI_MEMORY_REVIEW_MODE`` 控制（默认 ``off``）：
 
-    - ``action="list"``：列出待审条目（ID、标题、预检告警）
+    - ``auto``：**自动审核为主**。``memory_write`` / ``memory_commit`` 先过
+      确定性规则引擎：硬规则全过自动放行写入；高置信红线（凭据实值、
+      正文空/控制字符、标题非法）自动拒绝并留档；只有疑似重复、同名覆盖、
+      敏感信息、正文过短、预检异常等例外才进入 ``.review/pending/`` 等人工。
+      本工具此时只处理这些例外条目。
+    - ``all``：全量人工。所有写入一律进 ``.review/``，由本工具逐条处理。
+    - ``off``：旧行为，直接写库。
+
+    ``.review/`` 是 vault 根隐藏暂存区（不进检索/双链/索引）。动作：
+
+    - ``action="list"``：列出待审条目（ID、标题、预检告警与自动转人工原因）
     - ``action="show"``：查看完整正文、预检（重复/冲突/同名覆盖/安全定级/归类）
     - ``action="approve"``：批准并按原参数入库（写后自动刷新索引）
     - ``action="reject"``：拒绝，不写入记忆库（可附 note 原因）

@@ -3,15 +3,23 @@
 
 设计要点
 --------
+* **三种档位**（由环境变量 ``AI_MEMORY_REVIEW_MODE`` 控制，默认 ``off``）：
+  - ``off``：旧行为，写入直接落盘（既有测试与默认不变）。
+  - ``auto``：**自动审核为主**（2026-12-22）——``memory_write`` /
+    ``memory_commit`` 先过确定性规则引擎 ``auto_decide()``：全部硬规则通过
+    则自动放行并写入；命中高置信红线（凭据实值、正文空/控制字符、标题非法）
+    自动拒绝并留档；只有低置信/高影响的例外（疑似重复、同名覆盖、敏感信息、
+    正文过短、预检异常）才入队等人工。
+  - ``all``：**全量人工审核**——一律只入队不直接写盘，全部由
+    ``memory_review(action="approve")`` 处理。
 * **独立暂存区**：待审内容不落入 vault 正文，而是以 JSON 存放在
   ``<vault>/.review/pending/<id>.json``。``.review`` 已登记进 ``RESERVED_DIRS``
   ⇒ 不进检索、双链、索引与 MOC；被拒绝的条目永远不会进入记忆库。
-* **全量审核**：由环境变量 ``AI_MEMORY_REVIEW_MODE=all`` 开启（默认 ``off``，
-  保持既有测试与旧行为不变）。开启后 ``memory_write`` / ``memory_commit``
-  一律只入队，不直接写盘；批准入口 ``memory_review(action="approve")`` 在
-  服务端以旁路上下文调用原写入实现，保证分类、索引、时间线、审计一致。
-* **审计可追溯**：每次批准 / 拒绝 / 合并 / 替代 / 失败都追加一行到
-  ``.review/audit.jsonl``，并保留完整条目档案到 ``.review/done/``。
+* **批准写入一致性**：批准入口 ``memory_review(action="approve")`` 在服务端以
+  旁路上下文调用原写入实现，保证分类、索引、时间线、审计一致。
+* **审计可追溯**：每次批准 / 拒绝 / 合并 / 替代 / 失败（含自动判定
+  ``auto_approve`` / ``auto_reject`` / ``auto_escalate``）都追加一行到
+  ``.review/audit.jsonl``，需留档的完整条目档案保留到 ``.review/done/``。
 * **原子认领**：``claim()`` 用 ``os.replace`` 把条目从 ``pending/`` 原子移入
   ``processing/`` ⇒ 并发点两次批准只有一次能拿到条目。
 
@@ -31,17 +39,35 @@ REVIEW_DIRNAME = ".review"
 REVIEW_MODE_ENV = "AI_MEMORY_REVIEW_MODE"
 
 _ID_RE = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{4}$")
+_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 _TRUTHY = {"all", "on", "strict", "1", "true", "yes"}
+
+# 自动审核（mode=auto · 标准档）的阈值：模块常量，便于单测与后续调参。
+AUTO_MIN_BODY_CHARS = 20      # 正文低于此字数 → 转人工（低体量存疑）
+AUTO_MAX_TITLE_CHARS = 120    # 标题超过此长度 → 自动拒绝（结构非法）
 
 
 def review_mode() -> str:
-    """返回当前审核档位：``all``（全量审核）或 ``off``（默认关闭）。"""
+    """返回当前审核档位：``auto``（自动审核为主）/ ``all``（全量人工）/ ``off``。
+
+    ``auto`` 单独识别（不做前缀匹配，避免 ``autox`` 之类误开）；其余旧的真值
+    写法（``all``/``on``/``strict``/``1``/``true``/``yes``）仍映射到 ``all``。
+    """
     raw = os.environ.get(REVIEW_MODE_ENV, "").strip().lower()
-    return "all" if raw in _TRUTHY else "off"
+    if raw == "auto":
+        return "auto"
+    if raw in _TRUTHY:
+        return "all"
+    return "off"
 
 
 def review_enabled() -> bool:
-    return review_mode() == "all"
+    return review_mode() != "off"
+
+
+def has_control_chars(text: str) -> bool:
+    """正文是否含除 \\t \\n \\r 之外的控制字符（结构校验用）。"""
+    return bool(_CTRL_RE.search(str(text or "")))
 
 
 def actor() -> str:
@@ -215,6 +241,83 @@ def append_audit(vault: Path, entry: dict[str, Any]) -> None:
         fh.write(line + "\n")
 
 
+def append_auto_audit(vault: Path, *, action: str, tool: str, title: str,
+                      note: str = "", result_preview: str = "") -> None:
+    """追加一行「自动审核」审计（无待审条目的凡例：auto_approve 等）。"""
+    append_audit(vault, {
+        "at": _now(),
+        "action": action,
+        "item_id": None,
+        "status": action,
+        "tool": tool,
+        "title": title,
+        "note": note,
+        "actor": "auto-review",
+        "result_preview": str(result_preview)[:500],
+    })
+
+
+def auto_decide(precheck: dict[str, Any], tool: str = "") -> dict[str, Any]:
+    """自动审核（mode=auto · 标准档）：只读 precheck 做确定性判定。
+
+    返回 ``{"decision": "approve"|"reject"|"escalate", "reasons": [...]}``：
+      * ``reject``  —— 高置信不该入库：正文空/含控制字符、标题非法（空、
+        过长、含换行）、安全定级 ``secret``（疑似凭据实值）。自动拒绝、留档，
+        不写 vault。
+      * ``escalate`` —— 低置信/高影响，**才**转人工：疑似重复/冲突、同名覆盖、
+        安全定级 ``sensitive``、正文过短（< ``AUTO_MIN_BODY_CHARS``）、预检项
+        本身异常（fail-safe：判不了就不放行）。
+      * ``approve`` —— 其余自动放行（写后走轻量整理）。
+
+    优先级 reject > escalate > approve；本函数不依赖 server、不读盘。
+    """
+    pre = precheck if isinstance(precheck, dict) else {}
+    title = str(pre.get("title") or "").strip()
+    chars = int(pre.get("content_chars") or 0)
+    acc = pre.get("access_suggestion")
+    acc = acc if isinstance(acc, dict) else {}
+    sec = str(acc.get("security") or "")
+
+    reject: list[str] = []
+    escalate: list[str] = []
+
+    if chars <= 0:
+        reject.append("正文为空")
+    if pre.get("bad_chars"):
+        reject.append("正文含控制字符")
+    if (not title or len(title) > AUTO_MAX_TITLE_CHARS
+            or "\n" in title or "\r" in title):
+        reject.append(
+            f"标题非法（空 / 超过 {AUTO_MAX_TITLE_CHARS} 字 / 含换行）")
+    if sec == "secret":
+        reject.append("疑似凭据实值（安全定级 secret），凭据类内容不得入库")
+
+    # 以下都是「转人工」的例外；预检异常按 fail-safe 转人工而非放行
+    if pre.get("duplicate_hints_error"):
+        escalate.append(f"重复检查异常：{str(pre.get('duplicate_hints_error'))[:160]}")
+    elif pre.get("duplicate_hints"):
+        escalate.append(f"疑似重复/冲突 {len(pre.get('duplicate_hints') or [])} 条")
+    if pre.get("same_title_error"):
+        escalate.append(f"同名检查异常：{str(pre.get('same_title_error'))[:160]}")
+    elif pre.get("same_title"):
+        escalate.append("将覆盖同名条目（覆盖保护）")
+    if pre.get("access_error"):
+        escalate.append(f"安全定级异常：{str(pre.get('access_error'))[:160]}")
+    elif sec == "sensitive":
+        escalate.append("含敏感信息（自动定级 sensitive）")
+    if 0 < chars < AUTO_MIN_BODY_CHARS:
+        escalate.append(f"正文过短（{chars} < {AUTO_MIN_BODY_CHARS} 字）")
+
+    if reject:
+        return {"decision": "reject", "reasons": reject + escalate}
+    if escalate:
+        return {"decision": "escalate", "reasons": escalate}
+    return {"decision": "approve", "reasons": [
+        f"硬规则全过：无重复、非同名覆盖、无敏感实值"
+        f"（安全定级 {sec or 'unknown'}）、正文 {chars} 字"
+    ]}
+
+
 def finish(vault: Path, item_id: str, item: dict[str, Any], status: str,
            *, action: str, note: str | None = None, target: str | None = None,
            result: str | None = None, extra: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -234,11 +337,14 @@ def finish(vault: Path, item_id: str, item: dict[str, Any], status: str,
         done.update(extra)
     done_path = done_dir(vault) / f"{item_id}.json"
     _atomic_write_json(done_path, done)
-    proc = processing_dir(vault) / f"{item_id}.json"
-    try:
-        proc.unlink()
-    except FileNotFoundError:
-        pass
+    # 结案即清掉未结状态：正常流经 claim() 后只剩 processing/，自动拒绝等
+    # 直接结案的流里条目仍在 pending/；两处都清，避免同一 ID 残留成双份。
+    for leftover in (processing_dir(vault) / f"{item_id}.json",
+                     pending_dir(vault) / f"{item_id}.json"):
+        try:
+            leftover.unlink()
+        except FileNotFoundError:
+            pass
     args = done.get("args") if isinstance(done.get("args"), dict) else {}
     entry = {
         "at": done["decided_at"],

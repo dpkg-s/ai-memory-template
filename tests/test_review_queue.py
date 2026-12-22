@@ -15,6 +15,7 @@
   J. 权限与参数：非法 ID 拒绝、受限视野下工具不可用
   K. memory_tidy：预览只读不写；apply 刷新/重建索引并留审计
   L. 重复批准：第二次提示已处理，不会重复写库
+  M. auto 档位（自动审核为主）：合格自动放行、凭据自动拒绝、例外才转人工
 
 运行:
     python tests/test_review_queue.py        # 退出码 0=全绿, 1=有失败
@@ -253,6 +254,127 @@ def main() -> int:
     check("L2 第二次批准提示已处理", "已处理" in second or "找不到" in second, second[:120])
     _, zm, _ = find_entry("审核_重复批准")
     check("L3 目标条目仅存在一份", zm and find_entry("审核_重复批准")[0] is not None)
+
+    print("\n== M. auto 档位：自动审核为主 ==")
+    os.environ["AI_MEMORY_REVIEW_MODE"] = "auto"
+    check("M0 档位识别为 auto 且启用", rq.review_mode() == "auto" and rq.review_enabled())
+    pending_before = rq.pending_count(ROOT)
+
+    ok_body = ("自动审核放行条目：记录一次明确的工程决策，正文长度充足，"
+               "满足标准档全部硬规则且不与既有条目重复。")
+    out_ok = server.memory_write("自动_放行条目", ok_body, tags=["auto-test"])
+    check("M1 合格条目自动通过并落库",
+          "[入库审核] 自动通过" in out_ok and find_entry("自动_放行条目")[0] is not None,
+          out_ok[:240])
+    check("M2 自动通过不入待审队列", rq.pending_count(ROOT) == pending_before)
+    check("M3 审计记录 auto_approve",
+          any(a.get("action") == "auto_approve" and a.get("title") == "自动_放行条目"
+              for a in rq.audit_tail(ROOT, limit=20)))
+
+    sec_body = "调试时把密钥贴在这里 sk-ABCDEFGHIJKLMNOPQRSTUVWX123456 不该入库，正文够长。"
+    out_sec = server.memory_write("自动_凭据条目", sec_body, tags=["auto-test"])
+    sec_id = extract_id(out_sec)
+    check("M4 凭据实值自动拒绝",
+          "已自动拒绝入库" in out_sec and find_entry("自动_凭据条目")[0] is None,
+          out_sec[:240])
+    sec_done = ROOT / ".review" / "done" / f"{sec_id}.json"
+    check("M5 拒绝档案进 done 且状态 rejected",
+          sec_id is not None and sec_done.is_file()
+          and '"rejected"' in sec_done.read_text(encoding="utf-8"))
+    check("M6 审计记录 auto_reject 且 pending 不增",
+          any(a.get("action") == "auto_reject" and a.get("title") == "自动_凭据条目"
+              for a in rq.audit_tail(ROOT, limit=20))
+          and rq.pending_count(ROOT) == pending_before)
+
+    pii_body = "联系人手机号 13800138000 的登记记录，正文长度超过二十个字以触发敏感定级。"
+    out_pii = server.memory_write("自动_敏感条目", pii_body, tags=["auto-test"])
+    pii_id = extract_id(out_pii)
+    pii_item, _perr = rq.load_item(ROOT, pii_id or "")
+    check("M7 敏感信息转人工（不落库）",
+          "自动审核转人工复核" in out_pii and find_entry("自动_敏感条目")[0] is None
+          and pii_id is not None, out_pii[:240])
+    check("M8 转人工条目保留 auto_decision 与原因",
+          bool(pii_item) and pii_item.get("precheck", {}).get("auto_decision") == "escalate"
+          and any("sensitive" in str(r) for r in pii_item.get("precheck", {}).get("auto_reasons", [])))
+    pii_show = server.memory_review("show", item_id=pii_id or "")
+    check("M9 show 展示自动审核判定", "自动审核：escalate" in pii_show, pii_show[:200])
+    pii_ok = server.memory_review("approve", item_id=pii_id or "", note="人工确认可入库")
+    check("M10 例外条目人工批准后可入库",
+          "已批准入库" in pii_ok and find_entry("自动_敏感条目")[0] is not None, pii_ok[:200])
+    check("M11 审计记录 auto_escalate",
+          any(a.get("action") == "auto_escalate" and a.get("title") == "自动_敏感条目"
+              for a in rq.audit_tail(ROOT, limit=20)))
+
+    out_dup = server.memory_write("自动_放行条目补充", ok_body + "（复制粘贴的重复内容）",
+                                  tags=["auto-test"])
+    dup_id2 = extract_id(out_dup)
+    check("M12 疑似重复转人工", "自动审核转人工复核" in out_dup and dup_id2 is not None,
+          out_dup[:240])
+    dup_item2, _derr = rq.load_item(ROOT, dup_id2 or "")
+    check("M13 转人工原因含疑似重复",
+          bool(dup_item2) and any("重复" in str(r) for r in
+                                  dup_item2.get("precheck", {}).get("auto_reasons", [])))
+    server.memory_review("reject", item_id=dup_id2 or "", note="测试清理")
+
+    out_ov = server.memory_write("自动_放行条目",
+                                 "覆盖同名条目的新正文，长度足够超过二十个字符，用于验证覆盖保护。",
+                                 tags=["auto-test"])
+    ov_id = extract_id(out_ov)
+    check("M14 同名覆盖转人工", "覆盖保护" in out_ov and ov_id is not None, out_ov[:240])
+    server.memory_review("reject", item_id=ov_id or "", note="测试清理")
+
+    out_short = server.memory_write("自动_短正文", "太短了。")
+    short_id = extract_id(out_short)
+    check("M15 正文过短转人工", "正文过短" in out_short and short_id is not None, out_short[:200])
+    server.memory_review("reject", item_id=short_id or "", note="测试清理")
+
+    out_ctl = server.memory_write("自动_控制字符", "正文夹带控制字符 " + chr(1)
+                                  + " 后面是足够长度的正常说明文字用于通过体量校验。")
+    ctl_id = extract_id(out_ctl)
+    check("M16 控制字符自动拒绝",
+          "已自动拒绝入库" in out_ctl and "控制字符" in out_ctl and ctl_id is not None,
+          out_ctl[:200])
+    check("M17 拒绝后 pending 仍不增", rq.pending_count(ROOT) == pending_before)
+
+    out_cm = server.memory_commit("自动_提交条目",
+                                  "通过 memory_commit 写入的自动审核合格正文，长度充足且无重复内容。",
+                                  tags=["auto-test"])
+    check("M18 memory_commit 同样自动通过",
+          "[入库审核] 自动通过" in out_cm and find_entry("自动_提交条目")[0] is not None,
+          out_cm[:200])
+
+    # 档位解析（纯函数）
+    modes_ok = True
+    for raw, want in (("auto", "auto"), ("AUTO", "auto"), ("all", "all"),
+                      ("1", "all"), ("autox", "off"), ("", "off")):
+        os.environ["AI_MEMORY_REVIEW_MODE"] = raw
+        if rq.review_mode() != want:
+            modes_ok = False
+    os.environ["AI_MEMORY_REVIEW_MODE"] = "auto"
+    check("M19 档位解析：auto/all/off 边界正确", modes_ok)
+
+    # auto_decide 纯函数：reject > escalate > approve
+    v_ok = rq.auto_decide({"title": "正常标题", "content_chars": 100, "bad_chars": False,
+                           "duplicate_hints": [], "same_title": [],
+                           "access_suggestion": {"security": "internal"}})
+    check("M20 纯函数：干净预检 → approve", v_ok.get("decision") == "approve")
+    v_rej = rq.auto_decide({"title": "正常标题", "content_chars": 100, "bad_chars": True,
+                            "duplicate_hints": ["x"], "same_title": [{"title": "a"}],
+                            "access_suggestion": {"security": "sensitive"}})
+    check("M21 纯函数：拒绝优先于转人工",
+          v_rej.get("decision") == "reject" and any("控制字符" in r for r in v_rej.get("reasons", [])))
+    v_err = rq.auto_decide({"title": "正常标题", "content_chars": 100,
+                            "duplicate_hints_error": "boom", "same_title": [],
+                            "access_suggestion": {"security": "internal"}})
+    check("M22 纯函数：预检异常 fail-safe 转人工", v_err.get("decision") == "escalate")
+    v_long = rq.auto_decide({"title": "长" * (rq.AUTO_MAX_TITLE_CHARS + 1),
+                             "content_chars": 100, "bad_chars": False,
+                             "access_suggestion": {"security": "internal"}})
+    check("M23 纯函数：超长标题 → reject", v_long.get("decision") == "reject")
+    v_short = rq.auto_decide({"title": "短", "content_chars": rq.AUTO_MIN_BODY_CHARS - 1,
+                              "bad_chars": False, "duplicate_hints": [], "same_title": [],
+                              "access_suggestion": {"security": "internal"}})
+    check("M24 纯函数：正文过短 → escalate", v_short.get("decision") == "escalate")
 
     print("\n==== 结果: %d passed / %d failed ====" % (len(_passed), len(_failed)))
     if _failed:

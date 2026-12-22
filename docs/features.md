@@ -347,7 +347,7 @@ python web-console/make_password.py
 
 v2.0.0 起，仓库自带测试与持续集成：
 
-- **1440 条断言的三十二层测试**：语义回归、全工具冒烟、权限门禁与安全分级、生命周期、并发与恢复、检索质量、配置与索引、传输层、管家与安装器自检，以及 2026-12-22 新增的入库审核队列与库后整理（`tests/test_review_queue.py`，83 条）与库后整理引擎扩展点（`tests/test_tidy_engine.py`，24 条）。逐套清单见 `tests/`，由 `run_all_tests.py` 统一执行。
+- **1462 条断言的三十二层测试**：语义回归、全工具冒烟、权限门禁与安全分级、生命周期、并发与恢复、检索质量、配置与索引、传输层、管家与安装器自检，以及 2026-12-22 新增的入库审核队列与库后整理（`tests/test_review_queue.py`，105 条，含双链连接性与字段一致性审核）与库后整理引擎扩展点（`tests/test_tidy_engine.py`，24 条）。逐套清单见 `tests/`，由 `run_all_tests.py` 统一执行。
 - **GitHub Actions CI**：Python 3.10 / 3.11 / 3.12 / 3.13 矩阵跑测试 + ruff lint
 - **模块化结构**：无状态工具层拆为 `yaml_io.py` / `text_utils.py` / `locks.py` / `memory_index.py` / `memory_config.py`，可观测层拆为 `metrics.py`；`tests/test_import_layers.py` 用手写 AST 守卫钉住分层（叶子模块不得反向依赖 `server.py`、本地模块之间不得成环），**不引入任何打包元数据**
 

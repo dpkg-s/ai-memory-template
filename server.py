@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import atexit
 import contextvars
+import difflib
 import json
 import re
 import sqlite3
@@ -2317,8 +2318,20 @@ def _review_active() -> bool:
     return (not _REVIEW_BYPASS.get()) and rq.review_enabled()
 
 
-def _review_precheck(title: str, content: str, tags: list[str] | None) -> dict[str, Any]:
+def _review_precheck(title: str, content: str, tags: list[str] | None,
+                     extra: dict[str, Any] | None = None) -> dict[str, Any]:
+    """入库前的确定性预检快照（审核与 auto 判定都只看这里）。
+
+    2026-12-22 扩展：除重复/同名覆盖/安全定级/归类外，额外产出
+      * ``link_report``  —— 双链连接性：畸形、路径写法、自链、悬空（不允许先引用
+        后建，带相近条目标题建议）、指向 deprecated/stale 条目、目标数、重复、
+        既有入链数（意见性提示，不阻断）；
+      * ``field_report`` —— supersedes/conflicts 指向自身或不存在的标题、
+        scope=project 缺 project、正文占位残留、正文过长、verified=true 声明。
+    两段都 fail-safe：异常记 error 由 auto_decide 转人工。
+    """
     tags = list(tags or [])
+    extra = extra if isinstance(extra, dict) else {}
     pre: dict[str, Any] = {
         "title": title,
         "content_chars": len(content or ""),
@@ -2328,13 +2341,14 @@ def _review_precheck(title: str, content: str, tags: list[str] | None) -> dict[s
         "access_suggestion": None,
         "dir_suggestion": "",
     }
+    entries = _iter_entries()
     try:
-        pre["duplicate_hints"] = _find_duplicate_hints(title, content, _iter_entries())
+        pre["duplicate_hints"] = _find_duplicate_hints(title, content, entries)
     except Exception as exc:
         pre["duplicate_hints_error"] = str(exc)
     try:
         same = []
-        for f, meta, body in _iter_entries():
+        for f, meta, body in entries:
             if _entry_matches(meta, f, title):
                 same.append({
                     "title": _entry_title(meta, f),
@@ -2362,6 +2376,123 @@ def _review_precheck(title: str, content: str, tags: list[str] | None) -> dict[s
             pre["dir_suggestion"] = _suggest_dir(title, tags) or ""
     except Exception as exc:
         pre["dir_error"] = str(exc)
+
+    leaf_title = title.rsplit("/", 1)[-1].strip() if "/" in title else title.strip()
+    self_names = {n for n in (str(title).strip(), leaf_title) if n}
+
+    # 既有条目索引：标识集合按「permalink → title → stem」口径（与 _entry_matches 一致），
+    # 并含 .archive 归档条目（归档不代表标题不存在）；status 用于 R5 指向废弃/陈旧判定。
+    known: set[str] = set()
+    known_titles: list[str] = []
+    status_by_name: dict[str, str] = {}
+    incoming = 0
+    try:
+        archive = MEMORY_DIR / ".archive"
+        extra_entries = []
+        if archive.is_dir():
+            for f in _iter_md_files(archive):
+                try:
+                    m, _b = _load_memory(f)
+                except Exception:
+                    continue
+                extra_entries.append((f, m))
+        for f, meta, body in entries:
+            t = _entry_title(meta, f)
+            names = {n for n in (t, f.stem, str(meta.get("permalink") or "")) if n}
+            known |= names
+            if t:
+                known_titles.append(t)
+            st = str(meta.get("status") or "active")
+            for n in names:
+                status_by_name.setdefault(n, st)
+            if self_names:
+                try:
+                    if self_names & set(rq.parse_links(body).get("unique") or []):
+                        incoming += 1
+                except Exception:
+                    pass
+        for f, meta in extra_entries:
+            t = _entry_title(meta, f)
+            known |= {n for n in (t, f.stem, str(meta.get("permalink") or "")) if n}
+            if t:
+                known_titles.append(t)
+    except Exception as exc:
+        pre["link_report"] = {"error": f"条目索引构建失败：{exc}"}
+
+    declared = {str(extra.get("supersedes") or "").strip()}
+    declared |= {str(c).strip() for c in (extra.get("conflicts") or []) if str(c).strip()}
+    declared.discard("")
+
+    if "link_report" not in pre:
+        try:
+            parsed = rq.parse_links(content or "")
+            self_links = [t for t in parsed["unique"] if t in self_names]
+            dead: list[dict[str, Any]] = []
+            stale: list[str] = []
+            candidates_pool = sorted(set(known_titles))
+            for t in parsed["unique"]:
+                if t in self_names:
+                    continue
+                if t in known:
+                    if status_by_name.get(t) in ("deprecated", "stale") and t not in declared:
+                        stale.append(t)
+                    continue
+                cands = difflib.get_close_matches(t, candidates_pool, n=2, cutoff=0.5)
+                dead.append({"target": t, "candidates": cands})
+            pre["link_report"] = {
+                "count": len(parsed["targets"]),
+                "unique_count": parsed["unique_count"],
+                "duplicates": parsed["duplicate_count"],
+                "unique": parsed["unique"],
+                "malformed": parsed["malformed"],
+                "path_links": parsed["path_links"],
+                "self_links": self_links,
+                "dead": dead,
+                "stale": stale,
+                "incoming": incoming,
+                "error": None,
+            }
+        except Exception as exc:
+            pre["link_report"] = {"error": str(exc)}
+
+    try:
+        field: dict[str, Any] = {
+            "dangling_refs": [],
+            "missing_project": False,
+            "placeholder_marks": [],
+            "too_long": False,
+            "verified_claim": False,
+            "error": None,
+        }
+        link_err = str((pre.get("link_report") or {}).get("error") or "")
+        if link_err.startswith("条目索引构建失败"):
+            field["error"] = link_err
+        else:
+            sup = str(extra.get("supersedes") or "").strip()
+            if sup:
+                if sup in self_names:
+                    field["dangling_refs"].append(f"supersedes 指向自身（{sup}）")
+                elif sup not in known:
+                    field["dangling_refs"].append(f"supersedes 指向不存在的记忆 '{sup}'")
+            for c in (extra.get("conflicts") or []):
+                cs = str(c).strip()
+                if not cs:
+                    continue
+                if cs in self_names:
+                    field["dangling_refs"].append(f"conflicts 指向自身（{cs}）")
+                elif cs not in known:
+                    field["dangling_refs"].append(f"conflicts 指向不存在的记忆 '{cs}'")
+            if (str(extra.get("scope") or "").strip() == "project"
+                    and not str(extra.get("project") or "").strip()):
+                field["missing_project"] = True
+            field["placeholder_marks"] = rq.placeholder_marks(content or "")
+            field["too_long"] = len(content or "") > rq.AUTO_MAX_BODY_CHARS
+            src = str(extra.get("source_context") or "").strip().lower()
+            field["verified_claim"] = bool(
+                extra.get("verified") is True and src not in ("manual", "user"))
+        pre["field_report"] = field
+    except Exception as exc:
+        pre["field_report"] = {"error": str(exc)}
     return pre
 
 
@@ -2377,6 +2508,39 @@ def _review_flags(pre: dict[str, Any]) -> list[str]:
         flags.append(f"安全定级 {acc.get('security')}")
     if pre.get("dir_suggestion"):
         flags.append(f"建议归类 {pre.get('dir_suggestion')}/")
+    lr = pre.get("link_report")
+    if isinstance(lr, dict):
+        if lr.get("error"):
+            flags.append(f"双链检查异常：{str(lr.get('error'))[:80]}")
+        if lr.get("malformed"):
+            flags.append(f"畸形双链 {len(lr.get('malformed') or [])} 处")
+        if lr.get("path_links"):
+            flags.append(f"路径式双链 {len(lr.get('path_links') or [])} 处")
+        if lr.get("self_links"):
+            flags.append(f"自链 {len(lr.get('self_links') or [])} 条")
+        if lr.get("dead"):
+            flags.append(f"悬空双链 {len(lr.get('dead') or [])} 条")
+        if lr.get("stale"):
+            flags.append(f"指向废弃/陈旧条目 {len(lr.get('stale') or [])} 条")
+        if lr.get("duplicates"):
+            flags.append(f"重复双链 {lr.get('duplicates')} 处（仅提示）")
+        if lr.get("incoming") == 0:
+            flags.append("既有入链 0（孤立，仅提示）")
+    fr = pre.get("field_report")
+    if isinstance(fr, dict):
+        if fr.get("error"):
+            flags.append(f"字段检查异常：{str(fr.get('error'))[:80]}")
+        for ref in (fr.get("dangling_refs") or []):
+            flags.append(str(ref))
+        if fr.get("missing_project"):
+            flags.append("scope=project 但缺 project 标识")
+        if fr.get("placeholder_marks"):
+            flags.append("正文含模板占位残留：" + "、".join(
+                str(x) for x in (fr.get("placeholder_marks") or [])[:3]))
+        if fr.get("too_long"):
+            flags.append(f"正文超过 {rq.AUTO_MAX_BODY_CHARS} 字")
+        if fr.get("verified_claim"):
+            flags.append("声明 verified=true（待人工确认）")
     for reason in pre.get("auto_reasons") or []:
         flags.append(str(reason))
     return flags
@@ -2385,7 +2549,7 @@ def _review_flags(pre: dict[str, Any]) -> list[str]:
 def _review_gate(tool: str, args: dict[str, Any]) -> str:
     title = str(args.get("title") or "")
     content = str(args.get("content") or "")
-    pre = _review_precheck(title, content, args.get("tags"))
+    pre = _review_precheck(title, content, args.get("tags"), args)
     if rq.review_mode() == "auto":
         return _review_gate_auto(tool, args, pre)
     try:
@@ -2417,6 +2581,17 @@ def _review_fix_hint(reasons: list[str]) -> str:
         hints.append("移除正文中的控制字符")
     if "凭据实值" in text or "secret" in text:
         hints.append("凭据实值不得入库，改用占位符或仅记录凭据所在位置")
+    if "双链" in text or "自链" in text or "畸形" in text:
+        hints.append("双链必须指向库内已存在条目（不允许先引用后建）；删除无效/自链链接，"
+                     "或先创建目标条目后再用 [[条目名]] 引用")
+    if "supersedes" in text or "conflicts" in text:
+        hints.append("supersedes / conflicts 只能填库内已存在条目标题（不得指向自身）")
+    if "占位" in text:
+        hints.append("清除 TODO/TBD/待填/{{...}} 等模板占位残留，补全正文")
+    if "verified" in text:
+        hints.append("AI 推断内容请置 verified=false，由人工确认后再改 true")
+    if "scope" in text and "project" in text:
+        hints.append("scope=project 时同时提供 project 标识")
     hints.append("修正后重新调用本工具")
     return "；".join(dict.fromkeys(hints))
 
@@ -2445,7 +2620,7 @@ def _review_gate_auto(tool: str, args: dict[str, Any], pre: dict[str, Any]) -> s
             args["title"] = new_title
             args["content"] = new_content
             title = new_title
-            pre = _review_precheck(new_title, new_content, args.get("tags"))
+            pre = _review_precheck(new_title, new_content, args.get("tags"), args)
             verdict = rq.auto_decide(pre, tool)
             decision = str(verdict.get("decision") or "")
             reasons = [str(r) for r in (verdict.get("reasons") or [])]
@@ -2628,6 +2803,46 @@ def _review_show_text(item: dict[str, Any]) -> str:
         reasons = "；".join(acc.get("reasons") or [])
         lines.append(f"- 安全建议：security={acc.get('security')} / clearance={acc.get('clearance')}"
                      + (f"（{reasons}）" if reasons else ""))
+    lr = pre.get("link_report")
+    if isinstance(lr, dict):
+        if lr.get("error"):
+            lines.append(f"- 双链检查异常：{str(lr.get('error'))[:200]}")
+        else:
+            lines.append(f"- 双链检查：{lr.get('unique_count', 0)} 个目标（共出现 "
+                         f"{lr.get('count', 0)} 次，既有入链 {lr.get('incoming', 0)} 条）")
+
+            def _fmt_link(v: Any) -> str:
+                if isinstance(v, dict):
+                    cands = [str(c) for c in (v.get("candidates") or [])][:2]
+                    t = str(v.get("target") or "")
+                    return f"[[{t}]]" + (f"（是否指 {' / '.join(cands)}）" if cands else "")
+                return str(v)
+
+            for key, label in (("dead", "悬空（目标不存在）"), ("self_links", "自链"),
+                               ("path_links", "路径写法"), ("malformed", "畸形"),
+                               ("stale", "指向废弃/陈旧条目")):
+                vals = lr.get(key) or []
+                if vals:
+                    lines.append(f"  - {label} {len(vals)} 条："
+                                 + "；".join(_fmt_link(v) for v in vals[:5]))
+            if lr.get("duplicates"):
+                lines.append(f"  - 重复双链 {lr.get('duplicates')} 处（仅提示，不阻断）")
+    fr = pre.get("field_report")
+    if isinstance(fr, dict):
+        if fr.get("error"):
+            lines.append(f"- 字段检查异常：{str(fr.get('error'))[:200]}")
+        else:
+            fflags: list[str] = list(fr.get("dangling_refs") or [])
+            if fr.get("missing_project"):
+                fflags.append("scope=project 但缺 project 标识")
+            if fr.get("placeholder_marks"):
+                fflags.append("占位残留：" + "、".join(str(x) for x in fr["placeholder_marks"]))
+            if fr.get("too_long"):
+                fflags.append(f"正文超过 {rq.AUTO_MAX_BODY_CHARS} 字")
+            if fr.get("verified_claim"):
+                fflags.append("声明 verified=true（AI 推断应 false，待人工确认）")
+            if fflags:
+                lines.append("- 字段检查：" + "；".join(fflags))
     lines.append(f"- 归类建议：{pre.get('dir_suggestion') or '（留根/无）'}")
     lines.append(f"- 正文字符数：{pre.get('content_chars', len(str(args.get('content') or '')))}")
     if item.get("last_error"):

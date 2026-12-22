@@ -51,6 +51,23 @@ _TRUTHY = {"all", "on", "strict", "1", "true", "yes"}
 # 自动审核（mode=auto · 标准档）的阈值：模块常量，便于单测与后续调参。
 AUTO_MIN_BODY_CHARS = 20      # 正文低于此字数 → 转人工（低体量存疑）
 AUTO_MAX_TITLE_CHARS = 120    # 标题超过此长度 → 自动拒绝（结构非法）
+AUTO_MAX_LINKS = 10           # 单条双链目标数超过此值 → 转人工（疑似堆链）
+AUTO_MAX_BODY_CHARS = 20000   # 正文超过此字数 → 转人工（超长）
+
+# 双链占位名（与 memory_doctor / tidy_engine 的 PLACEHOLDER_LINKS 同口径），不算死链。
+PLACEHOLDER_LINK_TARGETS = {
+    "X", "XX", "XXX", "笔记名", "示例", "example", "placeholder", "Placeholder",
+}
+
+_FENCE_RE = re.compile(r"```.*?```|~~~.*?~~~", re.DOTALL)
+_INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
+_LINK_SCAN_RE = re.compile(r"\[\[([^\[\]\n]*?)\]\]")
+_LINK_FIX_RE = re.compile(r"\[\[([^\[\]\n]*?)\]\]")
+_PLACEHOLDER_RES = (
+    (re.compile(r"(?<![A-Za-z0-9_])(TODO|TBD)(?![A-Za-z0-9_])"), "TODO/TBD"),
+    (re.compile(r"\{\{[^{}\n]{0,40}\}\}"), "{{...}}"),
+    (re.compile(r"[<\[【]\s*待填(?:充)?\s*[>\]】]"), "待填占位"),
+)
 
 
 def review_mode() -> str:
@@ -76,13 +93,103 @@ def has_control_chars(text: str) -> bool:
     return bool(_CTRL_RE.search(str(text or "")))
 
 
+def _strip_code(content: str) -> str:
+    """去除代码围栏与行内代码：其中的 [[...]] 是语法示例，不算真实双链。"""
+    text = _FENCE_RE.sub("", str(content or ""))
+    return _INLINE_CODE_RE.sub("", text)
+
+
+def parse_links(content: str) -> dict[str, Any]:
+    """解析正文双链（纯函数，不读盘），返回规范化目标与畸形项。
+
+    规范化口径：
+      * ``[[目标]]`` / ``[[目标|别名]]`` / ``[[目标#小节]]`` → 目标名（去空白、
+        忽略别名与 #小节）；``[[#小节]]`` 是页内锚点，不算条目链接；
+      * 代码围栏 / 行内代码中的示例双链忽略；
+      * ``[[目录/条目]]`` 记为 ``path_links``（Obsidian 按条目名解析，格式可修）；
+      * 空 ``[[]]``、目标含控制字符、未闭合 ``[[`` 记为 ``malformed``（不可修）；
+      * 占位名（X / 示例 / placeholder 等）忽略，口径与 memory_doctor 一致。
+    """
+    text = _strip_code(content)
+    targets: list[str] = []
+    malformed: list[str] = []
+    path_links: list[str] = []
+    for m in _LINK_SCAN_RE.finditer(text):
+        inner = m.group(1)
+        name = inner.partition("|")[0].strip()
+        if name.startswith("#"):
+            if name == "#":
+                malformed.append(f"空双链 [[{inner}]]")
+            continue                      # [[#小节]] 页内锚点，合法
+        base = name.partition("#")[0].strip()
+        if not base:
+            malformed.append(f"空双链 [[{inner}]]")
+            continue
+        if has_control_chars(base):
+            malformed.append(f"双链含非法字符 [[{inner}]]")
+            continue
+        if "/" in base:
+            path_links.append(base)
+            base = base.rsplit("/", 1)[-1].strip()
+            if not base:
+                malformed.append(f"空双链 [[{inner}]]")
+                continue
+        if base in PLACEHOLDER_LINK_TARGETS:
+            continue
+        targets.append(base)
+    if "[[" in _LINK_SCAN_RE.sub("", text):
+        malformed.append("存在未闭合的双链 [[")
+    counts: dict[str, int] = {}
+    for t in targets:
+        counts[t] = counts.get(t, 0) + 1
+    return {
+        "targets": targets,
+        "unique": list(counts),
+        "unique_count": len(counts),
+        "duplicate_count": sum(c - 1 for c in counts.values() if c > 1),
+        "path_links": path_links,
+        "malformed": malformed,
+    }
+
+
+def normalize_link_syntax(content: str) -> str:
+    """规范化正文里的路径式/带空白双链（不改语义）：[[目录/条目]] → [[条目]]。"""
+    def _fix(m: re.Match[str]) -> str:
+        inner = m.group(1)
+        name, sep, alias = inner.partition("|")
+        if name.lstrip().startswith("#"):
+            new_name = name.strip()
+        else:
+            base, hsep, anchor = name.partition("#")
+            new_base = base.strip()
+            if "/" in new_base:
+                new_base = new_base.rsplit("/", 1)[-1].strip()
+            new_name = new_base + hsep + anchor
+        if new_name == name:
+            return m.group(0)
+        return "[[" + new_name + sep + alias + "]]"
+
+    return _LINK_FIX_RE.sub(_fix, str(content or ""))
+
+
+def placeholder_marks(content: str) -> list[str]:
+    """正文（去代码后）是否含模板占位残留：TODO/TBD、{{...}}、<待填>。"""
+    text = _strip_code(content)
+    hits: list[str] = []
+    for rx, label in _PLACEHOLDER_RES:
+        if rx.search(text) and label not in hits:
+            hits.append(label)
+    return hits
+
+
 def auto_fix_format(title: str, content: str) -> tuple[str, str, list[str]]:
     """自动修复**格式类**问题（不改语义）：返回 ``(新标题, 新正文, 修复项)``。
 
     覆盖的高置信可修项：
       * 标题：去控制字符/隐形字符、换行与连续空白折叠为单空格、截断至
         ``AUTO_MAX_TITLE_CHARS``；过短/为空不臆造，交由拒绝报错给 AI。
-      * 正文：去控制字符与零宽/双向控制符；去首尾空白。
+      * 正文：去控制字符与零宽/双向控制符；去首尾空白；双链语法规范化
+        （去路径前缀与目标内空白：[[目录/条目]] → [[条目]]）。
     修复项为空表示无需修复。凭据实值等语义红线不在此处理。
     """
     fixes: list[str] = []
@@ -100,6 +207,10 @@ def auto_fix_format(title: str, content: str) -> tuple[str, str, list[str]]:
     c = _INVISIBLE_RE.sub("", _CTRL_RE.sub("", c0)).strip()
     if c != c0:
         fixes.append("正文去控制/隐形字符并去首尾空白")
+    c_norm = normalize_link_syntax(c)
+    if c_norm != c:
+        c = c_norm
+        fixes.append("双链规范化（去路径前缀/空白）")
     return t, c, fixes
 
 
@@ -295,11 +406,14 @@ def auto_decide(precheck: dict[str, Any], tool: str = "") -> dict[str, Any]:
 
     返回 ``{"decision": "approve"|"reject"|"escalate", "reasons": [...]}``：
       * ``reject``  —— 高置信不该入库：正文空/含控制字符、标题非法（空、
-        过长、含换行）、安全定级 ``secret``（疑似凭据实值）。自动拒绝、留档，
-        不写 vault。
+        过长、含换行）、安全定级 ``secret``（疑似凭据实值）；双链连接性失败
+        （畸形/路径写法/自链/目标不存在，**不允许先引用后建**）；字段引用无效
+        （supersedes/conflicts 指向自身或不存在的标题）。自动拒绝、留档，不写 vault。
       * ``escalate`` —— 低置信/高影响，**才**转人工：疑似重复/冲突、同名覆盖、
-        安全定级 ``sensitive``、正文过短（< ``AUTO_MIN_BODY_CHARS``）、预检项
-        本身异常（fail-safe：判不了就不放行）。
+        安全定级 ``sensitive``、正文过短（< ``AUTO_MIN_BODY_CHARS``）、链接指向
+        废弃/陈旧条目、双链过多（> ``AUTO_MAX_LINKS``）、scope=project 缺 project、
+        正文含模板占位残留、正文过长（> ``AUTO_MAX_BODY_CHARS``）、verified=true
+        待人工确认、预检项本身异常（fail-safe：判不了就不放行）。
       * ``approve`` —— 其余自动放行（写后走轻量整理）。
 
     优先级 reject > escalate > approve；本函数不依赖 server、不读盘。
@@ -342,13 +456,76 @@ def auto_decide(precheck: dict[str, Any], tool: str = "") -> dict[str, Any]:
     if 0 < chars < AUTO_MIN_BODY_CHARS:
         escalate.append(f"正文过短（{chars} < {AUTO_MIN_BODY_CHARS} 字）")
 
+    # ---- 双链连接性检查（2026-12-22）：不允许先引用后建 ----
+    lr = pre.get("link_report")
+    if isinstance(lr, dict):
+        if lr.get("error"):
+            escalate.append(f"双链检查异常：{str(lr.get('error'))[:160]}")
+        malformed = [str(x) for x in (lr.get("malformed") or [])]
+        if malformed:
+            reject.append("畸形双链：" + "；".join(malformed[:3]))
+        path_links = [str(x) for x in (lr.get("path_links") or [])]
+        if path_links:
+            reject.append("双链带路径前缀（应写条目名）："
+                          + "、".join(f"[[{x}]]" for x in path_links[:3]))
+        self_links = [str(x) for x in (lr.get("self_links") or [])]
+        if self_links:
+            reject.append("自链（指向自身）："
+                          + "、".join(f"[[{x}]]" for x in self_links[:3]))
+        dead = lr.get("dead") or []
+        if dead:
+            parts: list[str] = []
+            for d in dead[:3]:
+                if isinstance(d, dict):
+                    t = str(d.get("target") or "")
+                    cands = [str(c) for c in (d.get("candidates") or [])][:2]
+                else:
+                    t, cands = str(d), []
+                part = f"[[{t}]]"
+                if cands:
+                    part += f"（是否指 {' / '.join(cands)}？）"
+                parts.append(part)
+            reject.append("双链指向不存在的条目（不允许先引用后建）："
+                          + "；".join(parts))
+        stale = [str(x) for x in (lr.get("stale") or [])]
+        if stale:
+            escalate.append("链接指向已废弃/陈旧条目且未声明替代关系："
+                            + "、".join(f"[[{x}]]" for x in stale[:3]))
+        try:
+            n_links = int(lr.get("unique_count") or 0)
+        except (TypeError, ValueError):
+            n_links = 0
+        if n_links > AUTO_MAX_LINKS:
+            escalate.append(f"双链目标过多（{n_links} > {AUTO_MAX_LINKS}）")
+
+    # ---- 字段一致性 / 占位 / 体量 / verified 声明（2026-12-22） ----
+    fr = pre.get("field_report")
+    if isinstance(fr, dict):
+        if fr.get("error"):
+            escalate.append(f"字段检查异常：{str(fr.get('error'))[:160]}")
+        dangling = [str(x) for x in (fr.get("dangling_refs") or [])]
+        if dangling:
+            reject.append("字段引用无效：" + "；".join(dangling[:3]))
+        if fr.get("missing_project"):
+            escalate.append("scope=project 但缺 project 标识")
+        marks = [str(x) for x in (fr.get("placeholder_marks") or [])]
+        if marks:
+            escalate.append("正文含模板占位残留：" + "、".join(marks[:3]))
+        if fr.get("too_long"):
+            escalate.append(f"正文过长（超过 {AUTO_MAX_BODY_CHARS} 字）")
+        if fr.get("verified_claim"):
+            escalate.append("声明 verified=true，需人工确认（AI 推断不得置 true）")
+
     if reject:
         return {"decision": "reject", "reasons": reject + escalate}
     if escalate:
         return {"decision": "escalate", "reasons": escalate}
+    link_note = ""
+    if isinstance(lr, dict) and not lr.get("error"):
+        link_note = f"双链 {int(lr.get('unique_count') or 0)} 个目标均可解析、"
     return {"decision": "approve", "reasons": [
         f"硬规则全过：无重复、非同名覆盖、无敏感实值"
-        f"（安全定级 {sec or 'unknown'}）、正文 {chars} 字"
+        f"（安全定级 {sec or 'unknown'}）、{link_note}正文 {chars} 字"
     ]}
 
 

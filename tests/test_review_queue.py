@@ -16,6 +16,8 @@
   K. memory_tidy：预览只读不写；apply 刷新/重建索引并留审计
   L. 重复批准：第二次提示已处理，不会重复写库
   M. auto 档位（自动审核为主）：合格自动放行、凭据自动拒绝、例外才转人工
+  N. 双链连接性 / 字段一致性：悬空拒绝（不允许先引用后建）、自链/畸形拒绝、
+     锚点别名与代码忽略、废弃链接与字段问题转人工、重复链接仅提示
 
 运行:
     python tests/test_review_queue.py        # 退出码 0=全绿, 1=有失败
@@ -416,6 +418,208 @@ def main() -> int:
     check("M29 正文清洗后为空仍返回错误给 AI",
           out_badbody.startswith("错误：") and "正文为空" in out_badbody,
           out_badbody[:200])
+
+    # ---- N. 双链连接性 / 字段一致性（2026-12-22） ----
+    print("\n== N. 双链连接性与字段审核 ==")
+    p_links = rq.parse_links(
+        "引用 [[自动_放行条目#小节|别名]] 与 `[[代码示例]]`\n"
+        "```\n[[围栏示例]]\n```\n"
+        "另含 [[目录/目标条目]]、[[#页内锚点]]、[[]]、未闭合 [[abc")
+    check("N1 parse_links 规范化锚点/别名、跳过代码与页内锚点、识别路径与畸形",
+          p_links["unique"] == ["自动_放行条目", "目标条目"]
+          and p_links["path_links"] == ["目录/目标条目"]
+          and any("空双链" in x for x in p_links["malformed"])
+          and any("未闭合" in x for x in p_links["malformed"]),
+          str(p_links))
+
+    norm = rq.normalize_link_syntax("见 [[ 目录/条目 | 别名 ]] 和 [[ 普通 ]]")
+    check("N2 normalize_link_syntax 去路径前缀与目标空白",
+          norm == "见 [[条目| 别名 ]] 和 [[普通]]", norm)
+
+    # 路径式双链：先自动修复重审，再自动放行
+    out_pl = server.memory_write(
+        "自动_路径链接条目",
+        "正文引用 [[项目/自动_放行条目]] 与 [[ 自动_提交条目 ]]，"
+        "用于验证路径式双链自动规范化后放行，内容独立不重复且长度充足。",
+        tags=["auto-test"])
+    pl_entry = find_entry("自动_路径链接条目")
+    check("N3 路径式双链自动修复后放行且入库正文已规范化",
+          "自动修复格式" in out_pl and "自动通过" in out_pl and "双链规范化" in out_pl
+          and pl_entry[0] is not None
+          and "[[自动_放行条目]]" in pl_entry[2]
+          and "项目/自动_放行条目" not in pl_entry[2]
+          and "[[自动_提交条目]]" in pl_entry[2], out_pl[:280])
+
+    # 悬空双链：不允许先引用后建 → 自动拒绝并返回错误给 AI
+    dead_out = server.memory_write(
+        "自动_悬空链接条目",
+        "正文引用 [[根本不存在的目标xyz]] 因而应按悬空双链被拒绝，"
+        "补充足够长度的独立说明用于通过体量检查。", tags=["auto-test"])
+    dead_id = extract_id(dead_out)
+    check("N4 悬空双链自动拒绝（不允许先引用后建）并报错",
+          dead_out.startswith("错误：") and "双链指向不存在的条目" in dead_out
+          and "先引用后建" in dead_out and "修正后重新调用" in dead_out
+          and find_entry("自动_悬空链接条目")[0] is None
+          and any(a.get("action") == "auto_reject" and a.get("title") == "自动_悬空链接条目"
+                  for a in rq.audit_tail(ROOT, limit=20)),
+          dead_out[:320])
+    dead_show = server.memory_review("show", item_id=dead_id or "")
+    check("N5 拒绝档案展示悬空双链明细",
+          dead_id is not None and "双链检查" in dead_show
+          and "悬空（目标不存在）" in dead_show and "根本不存在的目标xyz" in dead_show,
+          dead_show[:300])
+
+    typo_out = server.memory_write(
+        "自动_笔误链接条目",
+        "正文引用 [[自动_放行条木]] 疑似笔误，校验是否给出相近条目建议，"
+        "补充足够长度的独立说明文字。", tags=["auto-test"])
+    check("N6 悬空链接给出相近条目候选建议",
+          typo_out.startswith("错误：") and "是否指" in typo_out
+          and "自动_放行条目" in typo_out, typo_out[:300])
+
+    self_out = server.memory_write(
+        "自动_自链条目",
+        "正文引用了自身 [[自动_自链条目]]，属于无意义自链，应该被拒绝，"
+        "补充足够长度的独立说明文字。", tags=["auto-test"])
+    check("N7 自链自动拒绝",
+          self_out.startswith("错误：") and "自链" in self_out
+          and find_entry("自动_自链条目")[0] is None, self_out[:280])
+
+    mal_out = server.memory_write(
+        "自动_畸形链接条目",
+        "正文包含空双链 [[]] 以及足够长度的其他说明用于通过体量检查。",
+        tags=["auto-test"])
+    check("N8 畸形双链自动拒绝",
+          mal_out.startswith("错误：") and "畸形双链" in mal_out
+          and "空双链" in mal_out and find_entry("自动_畸形链接条目")[0] is None,
+          mal_out[:280])
+
+    # 锚点/别名合法 + 代码示例忽略 → 自动放行
+    ok_link_body = (
+        "合法引用 [[自动_放行条目#小节|查看]]；行内代码 `[[不存在示例]]` 与围栏：\n"
+        "```\n[[另一个不存在示例]]\n```\n"
+        "以上代码示例不应被当作双链，正文长度与独立性均满足自动放行要求。")
+    out_oklink = server.memory_write("自动_链接合法条目", ok_link_body, tags=["auto-test"])
+    check("N9 锚点/别名合法且代码示例不误判，自动放行",
+          "[入库审核] 自动通过" in out_oklink
+          and find_entry("自动_链接合法条目")[0] is not None, out_oklink[:280])
+
+    # 指向 deprecated 条目 → 转人工；若已在 supersedes 声明则豁免
+    server.memory_write(
+        "自动_废弃条目",
+        "这是一条被标记为废弃的旧结论条目，仅用于验证指向废弃条目的链接会转人工，正文独立。",
+        status="deprecated", tags=["auto-test"])
+    stale_out = server.memory_write(
+        "自动_引用废弃条目",
+        "正文引用了 [[自动_废弃条目]] 但未声明替代关系，应转人工复核，正文长度充足独立。",
+        tags=["auto-test"])
+    stale_id = extract_id(stale_out)
+    stale_item, _serr = rq.load_item(ROOT, stale_id or "")
+    check("N10 链接指向废弃条目且未声明 → 转人工",
+          "自动审核转人工复核" in stale_out and stale_id is not None
+          and any("废弃" in str(r) for r in
+                  (stale_item or {}).get("precheck", {}).get("auto_reasons", [])),
+          stale_out[:280])
+    stale_show = server.memory_review("show", item_id=stale_id or "")
+    check("N11 show 展示双链检查与废弃目标明细",
+          "双链检查" in stale_show and "指向废弃/陈旧条目" in stale_show
+          and "自动_废弃条目" in stale_show, stale_show[:300])
+    server.memory_review("reject", item_id=stale_id or "", note="测试清理")
+
+    ok_stale = server.memory_write(
+        "自动_替代声明条目",
+        "正文引用 [[自动_废弃条目]] 且已在 supersedes 声明替代关系，不应因废弃状态转人工，"
+        "正文长度充足且内容独立。", supersedes="自动_废弃条目", tags=["auto-test"])
+    check("N12 已声明 supersedes 的废弃链接不转人工",
+          "[入库审核] 自动通过" in ok_stale
+          and find_entry("自动_替代声明条目")[0] is not None, ok_stale[:280])
+
+    # 纯函数：阈值 / 重复提示 / 字段报告
+    base_pre = {"title": "正常标题", "content_chars": 100, "bad_chars": False,
+                "duplicate_hints": [], "same_title": [],
+                "access_suggestion": {"security": "internal"}}
+    lr_many = {"error": None, "unique_count": rq.AUTO_MAX_LINKS + 1,
+               "malformed": [], "path_links": [], "self_links": [], "dead": [],
+               "stale": [], "duplicates": 0}
+    v_many = rq.auto_decide({**base_pre, "link_report": lr_many})
+    check("N13 双链目标过多 → 转人工",
+          v_many.get("decision") == "escalate"
+          and any("双链目标过多" in r for r in v_many.get("reasons", [])),
+          str(v_many))
+    v_edge = rq.auto_decide({**base_pre, "link_report": dict(lr_many, unique_count=rq.AUTO_MAX_LINKS)})
+    check("N14 双链阈值边界：等于上限放行", v_edge.get("decision") == "approve", str(v_edge))
+    v_dup = rq.auto_decide({**base_pre, "link_report": dict(lr_many, unique_count=1, duplicates=3)})
+    check("N15 重复双链仅提示不阻断", v_dup.get("decision") == "approve", str(v_dup))
+
+    v_dang = rq.auto_decide({**base_pre, "field_report": {
+        "dangling_refs": ["supersedes 指向不存在的记忆 'x'"], "missing_project": False,
+        "placeholder_marks": [], "too_long": False, "verified_claim": False, "error": None}})
+    check("N16 字段引用无效（supersedes/conflicts）→ 拒绝",
+          v_dang.get("decision") == "reject"
+          and any("字段引用无效" in r for r in v_dang.get("reasons", [])), str(v_dang))
+    v_fesc = rq.auto_decide({**base_pre, "field_report": {
+        "dangling_refs": [], "missing_project": True, "placeholder_marks": ["TODO/TBD"],
+        "too_long": True, "verified_claim": True, "error": None}})
+    check("N17 缺 project / 占位 / 超长 / verified 声明 → 转人工",
+          v_fesc.get("decision") == "escalate"
+          and all(any(k in r for r in v_fesc.get("reasons", []))
+                  for k in ("缺 project", "占位", "过长", "verified")), str(v_fesc))
+
+    # 集成：supersedes 悬空 / 指向自身 → 拒绝；scope=project 缺 project / 占位 / verified → 转人工
+    dang_out = server.memory_write(
+        "自动_悬空字段条目",
+        "正文说明长度充足且独立，用于验证 supersedes 指向不存在标题时被拒绝。",
+        supersedes="完全不存在的旧条目标题", tags=["auto-test"])
+    check("N18 supersedes 指向不存在标题 → 拒绝",
+          dang_out.startswith("错误：") and "supersedes" in dang_out
+          and "不存在" in dang_out and find_entry("自动_悬空字段条目")[0] is None,
+          dang_out[:300])
+    self_sup_out = server.memory_write(
+        "自动_自引用条目",
+        "正文说明长度充足且独立，用于验证 supersedes 指向自身时被拒绝。",
+        supersedes="自动_自引用条目", tags=["auto-test"])
+    check("N19 supersedes 指向自身 → 拒绝",
+          self_sup_out.startswith("错误：") and "指向自身" in self_sup_out
+          and find_entry("自动_自引用条目")[0] is None, self_sup_out[:280])
+
+    miss_out = server.memory_write(
+        "自动_缺项目标识条目",
+        "正文说明长度充足且独立，用于验证 scope=project 但缺 project 标识时转人工复核。",
+        scope="project", tags=["auto-test"])
+    miss_id = extract_id(miss_out)
+    miss_item, _merr = rq.load_item(ROOT, miss_id or "")
+    check("N20 scope=project 缺 project → 转人工",
+          "自动审核转人工复核" in miss_out and miss_id is not None
+          and any("缺 project" in str(r) for r in
+                  (miss_item or {}).get("precheck", {}).get("auto_reasons", [])),
+          miss_out[:280])
+    server.memory_review("reject", item_id=miss_id or "", note="测试清理")
+
+    ph_out = server.memory_write(
+        "自动_占位残留条目",
+        "TODO: 这里待补充完整内容，先写一半用于验证模板占位残留会转人工复核，正文够长。",
+        tags=["auto-test"])
+    ph_id = extract_id(ph_out)
+    ph_item, _pherr = rq.load_item(ROOT, ph_id or "")
+    check("N21 TODO 占位残留 → 转人工",
+          "自动审核转人工复核" in ph_out and ph_id is not None
+          and any("占位" in str(r) for r in
+                  (ph_item or {}).get("precheck", {}).get("auto_reasons", [])),
+          ph_out[:280])
+    server.memory_review("reject", item_id=ph_id or "", note="测试清理")
+
+    vf_out = server.memory_write(
+        "自动_未核实声明条目",
+        "正文长度充足且独立，用于验证 verified=true 声明会转人工确认是否符合核实纪律。",
+        verified=True, tags=["auto-test"])
+    vf_id = extract_id(vf_out)
+    vf_item, _vferr = rq.load_item(ROOT, vf_id or "")
+    check("N22 verified=true 声明 → 转人工",
+          "自动审核转人工复核" in vf_out and vf_id is not None
+          and any("verified" in str(r) for r in
+                  (vf_item or {}).get("precheck", {}).get("auto_reasons", [])),
+          vf_out[:280])
+    server.memory_review("reject", item_id=vf_id or "", note="测试清理")
 
     print("\n==== 结果: %d passed / %d failed ====" % (len(_passed), len(_failed)))
     if _failed:

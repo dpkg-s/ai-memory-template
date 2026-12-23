@@ -22,7 +22,7 @@ except ImportError:  # pragma: no cover - 仅在 3.10 上走这里
     tomllib = None  # type: ignore[assignment]
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "installer"))
 
 import setup_link as L  # noqa: E402
 import setup_vault as V  # noqa: E402
@@ -393,7 +393,7 @@ def case_menu() -> None:
 
     def run(stdin_text: str):
         return subprocess.run(
-            [sys.executable, str(ROOT / "ai_memory_setup.py")],
+            [sys.executable, str(ROOT / "installer" / "ai_memory_setup.py")],
             input=stdin_text, capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=180, cwd=str(ROOT),
         )

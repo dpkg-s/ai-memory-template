@@ -83,7 +83,7 @@
 
 所以 `owner-ro` 是「读得和主人一样全、写权和访客一样没有」，正好给别的设备上的分析客户端 / 只读镜像用。`guest` / `reader` 不提供 `-ro` 变体（它们本来就只读，多一条等价路径只是多一个可绕过的口子）。`AI_MEMORY_HTTP_CLEARANCE_ROUTES` 可自定义生成哪些端点，写 `off` 则只剩 `/mcp`。
 
-stdio（本机 `python server.py`）恒为 owner 且可写，行为与改动前完全一致。受限端点上越权读取返回的**与「条目不存在」逐字节同构**（不给 403、不说「权限不足」），图谱 / 索引 / 孤立清单也一并按标题过滤 —— 否则光列标题就泄了。
+stdio（本机 `python src/server.py`）恒为 owner 且可写，行为与改动前完全一致。受限端点上越权读取返回的**与「条目不存在」逐字节同构**（不给 403、不说「权限不足」），图谱 / 索引 / 孤立清单也一并按标题过滤 —— 否则光列标题就泄了。
 
 **令牌从哪来、谁在管生命周期**（2026-11-05 复核）：MCP 上游（`transport_http`）只认**路径档位**，不持有任何 token —— 它假定自己在回环上、只被控制台反代。per-client 令牌的全部生命周期（签发、`expires_at`、`max_uses`/`uses`、`enabled` 停用、`revoke` 吊销、`last_used_at`、角色 → 视野 / 读写上限）在 **Web 控制台** `web-console/web_store.py` 的 `TokenStore` 里；`AuthMiddleware` 对 `/mcp` 与 `/api/*` 同一口径校验，再按该令牌的 `clearance` / `access` 把请求转发到对应档位端点（`resolve_mcp`）。
 

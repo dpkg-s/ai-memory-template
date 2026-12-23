@@ -36,7 +36,7 @@ from pathlib import Path
 # ---- 先把 MEMORY_DIR 指到临时目录, 再 import 被测模块 -------------------
 _TMP = tempfile.mkdtemp(prefix="ai-memory-transport-")
 os.environ["AI_MEMORY_DIR"] = _TMP
-_SERVER_DIR = Path(__file__).resolve().parent.parent
+_SERVER_DIR = Path(__file__).resolve().parent.parent / "src"
 sys.path.insert(0, str(_SERVER_DIR))
 
 import transport_http  # noqa: E402

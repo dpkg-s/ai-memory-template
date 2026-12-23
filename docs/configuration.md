@@ -10,14 +10,14 @@
 
 ```bash
 export AI_MEMORY_DIR=/path/to/your/memory
-python server.py
+python src/server.py
 ```
 
 **Windows PowerShell：**
 
 ```powershell
 $env:AI_MEMORY_DIR = "D:\my-memory"
-python server.py
+python src/server.py
 ```
 
 配置到 MCP 客户端里（以 Claude Desktop 为例）：

@@ -405,7 +405,10 @@ def init_vault(
     sources: list[Path] = []
     if install_dir:
         sources.append(Path(install_dir))
-    sources.append(Path(__file__).resolve().parent)
+    # 脚本在 installer/ 下：父目录才是仓库根（template/ 与 rules/ 在那）
+    here = Path(__file__).resolve().parent
+    sources.append(here)
+    sources.append(here.parent)
 
     src_root = next((s for s in sources if (s / "template").is_dir()), None)
     if src_root is None:

@@ -66,4 +66,4 @@ jobs:
         run: pip install ruff
 
       - name: Ruff check
-        run: ruff check server.py memory_index.py yaml_io.py text_utils.py locks.py metrics.py setup_link.py setup_vault.py ai_memory_setup.py ai_memory_gui.py build_exe.py tests/ scripts/
+        run: ruff check src/ installer/ tests/ scripts/

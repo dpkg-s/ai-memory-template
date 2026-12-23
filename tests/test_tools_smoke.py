@@ -30,7 +30,7 @@ from pathlib import Path
 # ---- 先把 MEMORY_DIR 指到临时目录, 再 import server -------------------
 _TMP = tempfile.mkdtemp(prefix="ai-memory-smoke-")
 os.environ["AI_MEMORY_DIR"] = _TMP
-_SERVER_DIR = Path(__file__).resolve().parent.parent
+_SERVER_DIR = Path(__file__).resolve().parent.parent / "src"
 sys.path.insert(0, str(_SERVER_DIR))
 
 import server  # noqa: E402

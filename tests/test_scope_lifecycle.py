@@ -37,7 +37,7 @@ from pathlib import Path
 _TMP = tempfile.mkdtemp(prefix="ai-memory-scope-")
 os.environ["AI_MEMORY_DIR"] = _TMP
 os.environ.pop("AI_MEMORY_SOURCE_CONTEXT", None)  # 由用例自行控制
-_SERVER_DIR = Path(__file__).resolve().parent.parent
+_SERVER_DIR = Path(__file__).resolve().parent.parent / "src"
 sys.path.insert(0, str(_SERVER_DIR))
 
 import server  # noqa: E402

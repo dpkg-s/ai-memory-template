@@ -52,72 +52,40 @@ ai-memory-template/
 ├── README.md                # 本文档
 ├── CHANGELOG.md             # 版本变更记录
 ├── LICENSE                  # MIT
-│
-├── server.py                # MCP 服务端：29 个工具注册 + 存储层 + 业务逻辑（stdio 入口）
-├── review_queue.py          # 入库审核队列：.review 独立暂存区 + 原子认领 + 审计
-├── tidy_engine.py           # 库后整理引擎：可注册检查规则 + 安全整理动作（叶子模块）
-├── serve_http.py            # 可选：Streamable HTTP 入口（主程序零改动的 HTTP 装配）
-├── transport_http.py        # HTTP 传输层：环境变量解析 + Host 校验 fail-fast（只依赖 mcp）
-├── web-console/             # 🔗 submodule → ai-memory-web：Web 控制台（前端 + 后端一体）
-├── memory_index.py          # SQLite 元数据索引（标题 O(1) 定位，增量重解析）
-├── memory_config.py         # 运行时阈值（vault 根 memory.toml + 环境变量 + 热重载）
-├── metrics.py               # 运行时指标（检索/读写/锁/索引；仅标准库）
-├── yaml_io.py               # YAML frontmatter 解析 / 序列化（无状态）
-├── text_utils.py            # 文件名 / 链接 / 时间 / 热度工具（无状态）
-├── locks.py                 # 跨进程文件锁（可重入 + 抗陈旧）
-│
-├── install.sh               # macOS / Linux 一键安装
-├── install.ps1              # Windows 一键安装
-│
-├── ai_memory_setup.py       # 记忆库管家：安装 / 更新 / 版本核验 / 自检 + 四分区交互菜单（v1.4）
-├── setup_vault.py           # 记忆库目录管理：扫描候选 / 打分 / 指定当前 / 从零建库
-├── setup_link.py            # AI 工具连接：22 个客户端的发现 / 判定 / 写入 / 回滚
-├── ai_memory_gui.py         # 管家图形界面（Tkinter 五步引导：库目录 → 程序本体 → 附加组件 → 确认安装 → 接入 AI 工具；逻辑仍走 ai_memory_setup.py）
-├── build_exe.py             # 打包两个 exe（GUI / CLI），补 PyInstaller 漏收的 tcl/tk DLL
+├── pyproject.toml           # 包元数据（py-modules 位于 src/）
 ├── requirements.txt         # 运行时依赖（mcp）
 ├── requirements-dev.txt     # 开发依赖（pytest + ruff）
 ├── ruff.toml                # lint 配置
 ├── .gitattributes           # 强制 LF 换行，避免 CRLF 污染
-│                            # （容器化定义 Dockerfile / compose.yaml / .dockerignore
-│                            #   已拆到独立仓 dpkg-s/ai-memory-docker，本仓不再持有）
 │
-├── tests/
-│   ├── test_roundtrip.py         # 29 断言：语义回归
-│   ├── test_tools_smoke.py       # 32 断言：全工具冒烟 + 注册完整性
-│   ├── test_p0_credentials.py    # 24 断言：记忆可信度字段
-│   ├── test_scope_lifecycle.py   # 70 断言：作用域 / 生命周期 / 冲突字段
-│   ├── test_concurrency.py       # 38 断言：跨进程并发（乐观锁 / 混合操作 / 读写并发）
-│   ├── concurrency_worker.py     # 并发测试的子进程工人（非测试脚本，不被 CI 执行）
-│   ├── test_recovery.py          # 36 断言：索引损坏 / 锁残留 / 进程强杀 / 畸形文件
-│   ├── test_search_quality.py    # 12 断言：检索质量护栏（recall@10 / MRR / 零结果率 / 长句兜底）
-│   ├── test_index_links.py       # 22 断言：索引链接可解析性（防自动生成死链）
-│   ├── test_trash.py             # 34 断言：回收站闭环（列出 / 取回 / 清空 / 同名拒绝）
-│   ├── test_dup_guard.py         # 15 断言：冲突重复防护（标题 / 正文 / 核心页 / 容错）
-│   ├── test_heat_apply.py        # 29 断言：热度自动升降级（判据 / 预览 / 执行 / 字段不丢）
-│   ├── test_metrics.py           # 45 断言：运行时可观测性
-│   ├── test_frontmatter_norm.py  # 49 断言：frontmatter 归一化（双 frontmatter / 摘要污染 / 自愈 / 多行标量转义）
-│   ├── test_restart.py           # 26 断言：原地热重启（预检失败即放弃 / 接力标记 / 上限 5 次 / pid 变化）
-│   ├── test_context.py           # 59 断言：上下文组装（深度边界 / 出链反链 / 预算分摊 / timeframe / 生成页排除）
-│   ├── test_folders.py           # 43 断言：多级目录枚举（递归 / 剪枝 / 排序 / 指纹键）
-│   ├── test_title_path.py        # 42 断言：子目录写入（逐段消毒 / 政策拒绝 / 旧口径兜底 / 叶子名）
-│   ├── test_dir_policy.py        # 82 断言：写入端归类策略（四档 / 只作用于新建 / title 不夹带目录）
-│   ├── test_index_cache.py       # 17 断言：索引增量化（改 1 个文件只新增 1 次解析）
-│   ├── test_permalink.py         # 25 断言：稳定标识 permalink（冻结 / 查找链 / 改名不失联）
-│   ├── test_schema_diff.py       # 32 断言：结构对账（三层键 / 无 frontmatter 单列 / 未知键行号）
-│   ├── test_memory_config.py     # 79 断言：阈值配置（默认值一致 / 子集拒绝 / 优先级 / 热重载 / 坏配置）
-│   ├── test_index_name.py        # 47 断言：索引文件名与迁移（可见名 / 反向迁移 / 人侧可点击 / 摘要行）
-│   ├── test_output_json.py       # 76 断言：JSON 输出（范围即契约 / text 逐字节不变 / 非法值报错）
-│   ├── test_import_layers.py     # 47 断言：模块分层守卫（叶子不反向依赖 / 无环 / 白名单不腐烂 / 装配层依赖方向）
-│   ├── test_transport.py         # 43 断言：HTTP 传输层（模式归一 / 安全规则 / 装配 / 端到端 / 零改动保证）
-│   ├── selftest_vault_link.py    # 86 断言：管家自检（TOML 段级写入 / 状态判定 / 路径分级 / 片段结构 / 菜单冒烟）
-│   └── selftest_setup.py         # 147 断言：安装器自检（版本核验 / 四态证据 / 远端降级 / HTTP 与 Web 随装）
+├── src/                     # 运行时模块（安装时平铺落到 <程序目录>/，保持同级 import）
+│   ├── server.py            # MCP 服务端：29 个工具注册 + 存储层 + 业务逻辑（stdio 入口）
+│   ├── review_queue.py      # 入库审核队列：.review 独立暂存区 + 原子认领 + 审计
+│   ├── tidy_engine.py       # 库后整理引擎：可注册检查规则 + 安全整理动作（叶子模块）
+│   ├── serve_http.py        # 可选：Streamable HTTP 入口（主程序零改动的 HTTP 装配）
+│   ├── transport_http.py    # HTTP 传输层：环境变量解析 + Host 校验 fail-fast（只依赖 mcp）
+│   ├── memory_index.py      # SQLite 元数据索引（标题 O(1) 定位，增量重解析）
+│   ├── memory_config.py     # 运行时阈值（vault 根 memory.toml + 环境变量 + 热重载）
+│   ├── metrics.py           # 运行时指标（检索/读写/锁/索引；仅标准库）
+│   ├── access_rules.py      # 条目访问档位判定与自动分级规则
+│   ├── yaml_io.py           # YAML frontmatter 解析 / 序列化（无状态）
+│   ├── text_utils.py        # 文件名 / 链接 / 时间 / 热度工具（无状态）
+│   ├── locks.py             # 跨进程文件锁（可重入 + 抗陈旧）
+│   └── cli.py               # uvx 入口（ai-memory-mcp）
 │
-├── scripts/
-│   └── vault_backup.py      # vault 快照 / 校验 / 恢复 / 恢复演练
-├── .github/workflows/
-│   ├── ci.yml               # CI：Python 矩阵测试 + ruff lint
-│   └── release.yml          # 打 tag 时先跑全量测试，再发布 Release 并附 SHA256
+├── installer/               # 安装 / 更新 / 管家套件（仅标准库，可 PyInstaller 打包）
+│   ├── install.sh           # macOS / Linux 一键安装
+│   ├── install.ps1          # Windows 一键安装
+│   ├── ai_memory_setup.py   # 记忆库管家：安装 / 更新 / 版本核验 / 自检 + 四分区交互菜单（v1.4）
+│   ├── setup_vault.py       # 记忆库目录管理：扫描候选 / 打分 / 指定当前 / 从零建库
+│   ├── setup_link.py        # AI 工具连接：22 个客户端的发现 / 判定 / 写入 / 回滚
+│   ├── ai_memory_gui.py     # 管家图形界面（Tkinter 五步引导；逻辑仍走 ai_memory_setup.py）
+│   └── build_exe.py         # 打包两个 exe（GUI / CLI），补 PyInstaller 漏收的 tcl/tk DLL
 │
+├── web-console/             # 🔗 submodule → ai-memory-web：Web 控制台（前端 + 后端一体）
+├── docs/                    # 各专题文档（安装 / 配置 / 工具 / 架构 / FAQ）
+├── dist/                    # Release 附带的安装器 exe（仅 GUI 版入库）
+├── integrations/            # 第三方集成（如 DSH bundle）
 ├── setup/                   # 各客户端 MCP 配置模板
 │   ├── workbuddy.json
 │   ├── claude.json
@@ -127,10 +95,17 @@ ai-memory-template/
 │   ├── 近期工作动态.md
 │   ├── 记忆索引.md           # 开箱索引占位（生成物；首次写入后自动重建）
 │   └── 记忆写入格式规范.md
-└── rules/                   # AI 写入时遵循的规范
-    ├── 记忆写入格式规范.md
-    ├── 记忆库结构规范.md
-    └── Git版本控制规范.md
+├── rules/                   # AI 写入时遵循的规范
+│   ├── 记忆写入格式规范.md
+│   ├── 记忆库结构规范.md
+│   └── Git版本控制规范.md
+├── scripts/
+│   ├── vault_backup.py      # vault 快照 / 校验 / 恢复 / 恢复演练
+│   └── timeline_tool.py     # 近期工作动态分片拆分 / 引导页重建
+├── tests/                   # 回归测试（脚本式 test_*.py + selftest_*.py，CI 遍历执行）
+└── .github/workflows/
+    ├── ci.yml               # CI：Python 矩阵测试 + ruff lint（src/ installer/ tests/ scripts/）
+    └── release.yml          # 打 tag 时先跑全量测试，再发布 Release 并附 exe + .sha256
 ```
 
 ---

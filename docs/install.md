@@ -38,30 +38,30 @@ https://github.com/dpkg-s/ai-memory-template
 |------|------|------|
 | 下载后审阅再执行（**推荐**） | 见下方 | 想先看清脚本做了什么 |
 | 一行管道执行（最省事） | `curl -sSL ... \| bash` / `irm ... \| iex` | 已信任本仓库，或只是快速试一下 |
-| clone 后本地运行 | `git clone ... && bash install.sh` | 想同时保留完整的源码与测试 |
+| clone 后本地运行 | `git clone ... && bash installer/install.sh` | 想同时保留完整的源码与测试 |
 
 **macOS / Linux：**
 
 ```bash
 # 推荐：先下载、读一遍，确认无误再执行
-curl -sSLO https://raw.githubusercontent.com/dpkg-s/ai-memory-template/master/install.sh
+curl -sSLO https://raw.githubusercontent.com/dpkg-s/ai-memory-template/master/installer/install.sh
 less install.sh
 bash install.sh
 
 # 或者：一行管道执行（看不到脚本内容，谨慎使用）
-curl -sSL https://raw.githubusercontent.com/dpkg-s/ai-memory-template/master/install.sh | bash
+curl -sSL https://raw.githubusercontent.com/dpkg-s/ai-memory-template/master/installer/install.sh | bash
 ```
 
 **Windows PowerShell：**
 
 ```powershell
 # 推荐：先下载、读一遍，确认无误再执行
-Invoke-WebRequest -Uri https://raw.githubusercontent.com/dpkg-s/ai-memory-template/master/install.ps1 -OutFile install.ps1
+Invoke-WebRequest -Uri https://raw.githubusercontent.com/dpkg-s/ai-memory-template/master/installer/install.ps1 -OutFile install.ps1
 Get-Content install.ps1
 .\install.ps1
 
 # 或者：一行管道执行（看不到脚本内容，谨慎使用）
-irm https://raw.githubusercontent.com/dpkg-s/ai-memory-template/master/install.ps1 | iex
+irm https://raw.githubusercontent.com/dpkg-s/ai-memory-template/master/installer/install.ps1 | iex
 ```
 
 **脚本行为声明**（两个脚本顶部都有同样的注释块，可自行核对）：只做三件事 —— 用 pip 装 `mcp`、创建记忆库目录并写入模板、把 `server.py` 与依赖模块复制过去。**不会**读写你的其他文件、不会修改 shell 配置或注册表、不请求 sudo/管理员权限、不在后台常驻、除 pip 装依赖外不联网。
@@ -94,8 +94,8 @@ git clone https://github.com/dpkg-s/ai-memory-template.git
 cd ai-memory-template
 pip install -r requirements.txt
 
-bash install.sh      # macOS / Linux
-.\install.ps1        # Windows PowerShell
+bash installer/install.sh      # macOS / Linux
+.\installer\install.ps1        # Windows PowerShell
 ```
 
 ### 配置 AI 客户端
@@ -162,15 +162,15 @@ args = ["/path/to/ai-memory/server.py"]
 
 ```bash
 # 交互式管家菜单（四分区：安装 / 记忆库 / AI 连接 / 自检）
-python ai_memory_setup.py
+python installer/ai_memory_setup.py
 
 # 或者直接下子命令，适合脚本化 / 批量
-python ai_memory_setup.py install          # 装或更新
-python ai_memory_setup.py versions         # 核验已装版本 + 列出远端可选版本（只读）
-python ai_memory_setup.py check            # 环境自检
-python ai_memory_setup.py vault list       # 记忆库目录：扫描候选
-python ai_memory_setup.py link scan        # AI 工具连接：看状态
-python ai_memory_setup.py link apply       # 把扫描到的工具接上
+python installer/ai_memory_setup.py install          # 装或更新
+python installer/ai_memory_setup.py versions         # 核验已装版本 + 列出远端可选版本（只读）
+python installer/ai_memory_setup.py check            # 环境自检
+python installer/ai_memory_setup.py vault list       # 记忆库目录：扫描候选
+python installer/ai_memory_setup.py link scan        # AI 工具连接：看状态
+python installer/ai_memory_setup.py link apply       # 把扫描到的工具接上
 ```
 
 > 也提供打包好的单文件 exe，无需预装 Python：
@@ -208,9 +208,9 @@ python ai_memory_setup.py link apply       # 把扫描到的工具接上
 #### 第 ③ 步：附加组件装成什么样
 
 ```bash
-python ai_memory_setup.py install --with-optional                 # 只装 HTTP 传输层
-python ai_memory_setup.py install --with-optional --with-web      # 传输层 + Web 控制台（图形版这一勾装的就是这套）
-python ai_memory_setup.py install --with-optional --with-web --web-port 8812   # 顺便换 Web 端口
+python installer/ai_memory_setup.py install --with-optional                 # 只装 HTTP 传输层
+python installer/ai_memory_setup.py install --with-optional --with-web      # 传输层 + Web 控制台（图形版这一勾装的就是这套）
+python installer/ai_memory_setup.py install --with-optional --with-web --web-port 8812   # 顺便换 Web 端口
 ```
 
 图形版的第 ③ 步把上面第 2 条包成一个勾选框；命令行仍保留两个独立开关 —— CLI 的调用方往往是被脚本编排的，「只装 HTTP」在多机共用场景下确实有意义，限制它是没必要的。**只勾 `--with-web` 不带 `--with-optional` 时预览阶段会直接警告**（控制台能开、数据全空），而不是装上再说。
@@ -235,9 +235,9 @@ python ai_memory_setup.py install --with-optional --with-web --web-port 8812   #
 「已装版本」在旧版是个**声称**：本工具在程序目录写 `.ai-memory-install.json` 记下版本号，之后就一直转述这个数字。但它可能过期（有人手工拷了新文件覆盖）、也可能整个文件就不在（用 `git clone` 或 `install.ps1` 装的）。**声称不等于事实**，所以有了核验：
 
 ```bash
-python ai_memory_setup.py versions             # 核验 + 列出全部可选版本
-python ai_memory_setup.py versions --ref v2.5.0  # 顺便标出指定版本在列表里的位置
-python ai_memory_setup.py install --ref v2.5.0   # 装指定版本（回退也走这条路）
+python installer/ai_memory_setup.py versions             # 核验 + 列出全部可选版本
+python installer/ai_memory_setup.py versions --ref v2.5.0  # 顺便标出指定版本在列表里的位置
+python installer/ai_memory_setup.py install --ref v2.5.0   # 装指定版本（回退也走这条路）
 ```
 
 核验靠三条证据交叉：
@@ -264,10 +264,10 @@ python ai_memory_setup.py install --ref v2.5.0   # 装指定版本（回退也�
 `vault` 解决这件事：
 
 ```bash
-python ai_memory_setup.py vault list           # 扫描候选目录并按「像不像记忆库」打分
-python ai_memory_setup.py vault use D:\ai记忆   # 指定当前库（同时写给 .ai-memory-install.json）
-python ai_memory_setup.py vault init D:\new    # 从零建库（播种 template/ 与 rules/）
-python ai_memory_setup.py vault path           # 只打印当前生效路径
+python installer/ai_memory_setup.py vault list           # 扫描候选目录并按「像不像记忆库」打分
+python installer/ai_memory_setup.py vault use D:\ai记忆   # 指定当前库（同时写给 .ai-memory-install.json）
+python installer/ai_memory_setup.py vault init D:\new    # 从零建库（播种 template/ 与 rules/）
+python installer/ai_memory_setup.py vault path           # 只打印当前生效路径
 ```
 
 打分权重：`记忆索引.md` +40、md 条目数（上限 +60）、`.git` +10、索引库 +10、同目录有 `server.py` +15。候选来源按可信度排序：`AI_MEMORY_DIR` 环境变量 → 安装元数据 → 客户端配置里的引用 → 上次选择 → 默认路径。
@@ -275,11 +275,11 @@ python ai_memory_setup.py vault path           # 只打印当前生效路径
 #### `link` —— 扫描并接入 AI 工具
 
 ```bash
-python ai_memory_setup.py link clients          # 打印支持的 22 个客户端与三级路径可信度
-python ai_memory_setup.py link scan             # 逐个判定状态
-python ai_memory_setup.py link apply            # 真写配置（写前备份、写后回读，失败回滚）
-python ai_memory_setup.py link apply --dry-run  # 只预演：打印将改什么 + 手工片段
-python ai_memory_setup.py link apply --client codex,workbuddy   # 限定客户端
+python installer/ai_memory_setup.py link clients          # 打印支持的 22 个客户端与三级路径可信度
+python installer/ai_memory_setup.py link scan             # 逐个判定状态
+python installer/ai_memory_setup.py link apply            # 真写配置（写前备份、写后回读，失败回滚）
+python installer/ai_memory_setup.py link apply --dry-run  # 只预演：打印将改什么 + 手工片段
+python installer/ai_memory_setup.py link apply --client codex,workbuddy   # 限定客户端
 ```
 
 状态分七类：`已连接` / `待创建` / `未连接` / `需确认`（env 缺失但程序指向对）/ `待修正`（漂移）/ `需手工`（**确实要你动手、但本工具不能代写**）/ `未安装`。注意 `需手工` 只表示「我们写不了」，**已配好的照样报 `已连接`** —— 两者是两件事。写入要点：

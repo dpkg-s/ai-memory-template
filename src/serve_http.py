@@ -6,11 +6,11 @@
 ----
 ::
 
-    python serve_http.py                                    # 127.0.0.1:8700/mcp
-    AI_MEMORY_HTTP_PORT=8800 python serve_http.py           # 换端口
+    python src/serve_http.py                                # 127.0.0.1:8700/mcp
+    AI_MEMORY_HTTP_PORT=8800 python src/serve_http.py       # 换端口
     AI_MEMORY_HTTP_HOST=0.0.0.0 \\
       AI_MEMORY_HTTP_ALLOWED_HOSTS="192.168.1.10:8700,localhost:8700" \\
-      python serve_http.py                                  # 局域网暴露（必须给白名单）
+      python src/serve_http.py                              # 局域网暴露（必须给白名单）
 
 为什么是独立入口，而不是给 server.py 加一个分支
 ----------------------------------------------

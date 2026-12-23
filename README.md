@@ -30,14 +30,14 @@ DSH 用户可安装配套的 [DSH bundle](integrations/dsh/README.zh-CN.md)，�
 
 ```bash
 # macOS / Linux
-curl -fsSLO https://raw.githubusercontent.com/dpkg-s/ai-memory-template/master/install.sh
+curl -fsSLO https://raw.githubusercontent.com/dpkg-s/ai-memory-template/master/installer/install.sh
 less install.sh
 bash install.sh
 ```
 
 ```powershell
 # Windows PowerShell
-Invoke-WebRequest -Uri https://raw.githubusercontent.com/dpkg-s/ai-memory-template/master/install.ps1 -OutFile install.ps1
+Invoke-WebRequest -Uri https://raw.githubusercontent.com/dpkg-s/ai-memory-template/master/installer/install.ps1 -OutFile install.ps1
 Get-Content -LiteralPath .\install.ps1 -Raw
 .\install.ps1
 ```

@@ -41,7 +41,7 @@ os.environ.pop("AI_MEMORY_REVIEW_MODE", None)
 os.environ.pop("AI_MEMORY_DIR_POLICY", None)
 os.environ.pop("AI_MEMORY_AUTO_ACCESS", None)
 
-_SERVER_DIR = Path(__file__).resolve().parent.parent
+_SERVER_DIR = Path(__file__).resolve().parent.parent / "src"
 sys.path.insert(0, str(_SERVER_DIR))
 
 import server  # noqa: E402

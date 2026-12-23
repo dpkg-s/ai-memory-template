@@ -92,6 +92,10 @@ REPO_SLUG = "dpkg-s/ai-memory-template"
 REPO_URL = f"https://github.com/{REPO_SLUG}"
 MCP_REQUIREMENT = "mcp>=1.30,<2"
 
+# 运行时模块在仓库里的子目录（安装时仍平铺落到 install_dir：MCP 客户端按
+# 同目录 import 运行 server.py，目录层级不能变）。
+RUNTIME_DIR = "src"
+
 # server.py 直接 import 的模块 + 自身 —— 缺一个即 ImportError
 CORE_FILES = [
     "server.py",
@@ -101,6 +105,9 @@ CORE_FILES = [
     "locks.py",
     "metrics.py",
     "memory_config.py",
+    "access_rules.py",
+    "review_queue.py",
+    "tidy_engine.py",
 ]
 
 # 可选模块：Streamable HTTP 传输（v2.6.0 起）
@@ -391,8 +398,8 @@ def version_cmp(a: str | None, b: str | None) -> int | None:
 
 
 def source_from_local(path: Path) -> Source:
-    if not (path / "server.py").is_file():
-        raise FileNotFoundError(f"本地源缺少 server.py：{path}")
+    if not (path / RUNTIME_DIR / "server.py").is_file():
+        raise FileNotFoundError(f"本地源缺少 {RUNTIME_DIR}/server.py：{path}")
     return Source(path.resolve(), _version_from_tree(path), f"local:{path}")
 
 
@@ -897,7 +904,7 @@ def build_plan(src: Source, install_dir: Path, data_dir: Path,
     wanted = list(CORE_FILES) + (OPTIONAL_FILES if include_optional else [])
 
     for name in wanted:
-        s = src.file(name)
+        s = src.file(f"{RUNTIME_DIR}/{name}")
         if s is None:
             if name in CORE_FILES:
                 plan.skips.append((name, "源中缺失（核心模块）"))
@@ -1701,8 +1708,8 @@ def print_config_hint(py: str | None, install_dir: Path, data_dir: Path,
     print("    }")
     print()
     print("  接上本机已装的 AI 工具（写前备份、写后回读校验）：")
-    print(f"    {py_s} ai_memory_setup.py link scan            # 先看状态")
-    print(f"    {py_s} ai_memory_setup.py link apply --dry-run # 预演要改什么")
+    print(f"    {py_s} installer/ai_memory_setup.py link scan            # 先看状态")
+    print(f"    {py_s} installer/ai_memory_setup.py link apply --dry-run # 预演要改什么")
     print()
     print("  完整样例见 setup/ 目录")
 

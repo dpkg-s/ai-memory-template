@@ -13,7 +13,7 @@
 #
 #  **如果你打算用「一行命令管道执行」（irm ... | iex），请先停下** ——
 #  管道执行时你看不到脚本内容，也无法核对来源。推荐做法：
-#      Invoke-WebRequest -Uri https://raw.githubusercontent.com/dpkg-s/ai-memory-template/master/install.ps1 -OutFile install.ps1
+#      Invoke-WebRequest -Uri https://raw.githubusercontent.com/dpkg-s/ai-memory-template/master/installer/install.ps1 -OutFile install.ps1
 #      Get-Content install.ps1   # 先读一遍
 #      .\install.ps1
 #  更稳妥的做法是 clone 仓库后本地运行（见 README「快速开始」）。
@@ -72,7 +72,9 @@ Write-Host "[OK] 记忆库目录: $memDir" -ForegroundColor Green
 #    v2.4.2 起索引种子已改回可见名 `记忆索引.md`，但这条规则仍要保留 ——
 #    模板目录里将来任何一个隐藏项都会因为 `*` 而被静默漏拷。
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$templateDir = Join-Path $scriptDir "template"
+# 脚本位于仓库的 installer/ 下：仓库根（上一级）才有 template/、rules/、src/
+$repoRoot = Split-Path -Parent $scriptDir
+$templateDir = Join-Path $repoRoot "template"
 if (Test-Path $templateDir) {
     Get-ChildItem -Path $templateDir -Force | ForEach-Object {
         Copy-Item $_.FullName -Destination $memDir -Recurse -Force
@@ -81,7 +83,7 @@ if (Test-Path $templateDir) {
 }
 
 # 5. Copy rules
-$rulesDir = Join-Path $scriptDir "rules"
+$rulesDir = Join-Path $repoRoot "rules"
 if (Test-Path $rulesDir) {
     $rulesDest = Join-Path $memDir "rules"
     New-Item -ItemType Directory -Path $rulesDest -Force | Out-Null
@@ -92,13 +94,10 @@ if (Test-Path $rulesDir) {
 # 6. Copy server.py 及其同目录模块
 #    server.py 依赖 memory_index / yaml_io / text_utils / locks / metrics /
 #    memory_config，只复制 server.py 会导致启动即 ImportError。
-if (Test-Path (Join-Path $scriptDir "server.py")) {
-    $runtimeModules = @("server.py", "memory_index.py", "yaml_io.py", "text_utils.py", "locks.py", "metrics.py", "memory_config.py")
-    foreach ($mod in $runtimeModules) {
-        $src = Join-Path $scriptDir $mod
-        if (Test-Path $src) {
-            Copy-Item $src -Destination $memDir -Force
-        }
+$runtimeDir = Join-Path $repoRoot "src"
+if (Test-Path (Join-Path $runtimeDir "server.py")) {
+    Get-ChildItem -Path $runtimeDir -Filter *.py | ForEach-Object {
+        Copy-Item $_.FullName -Destination $memDir -Force
     }
     Write-Host "[OK] server.py 及依赖模块已复制" -ForegroundColor Green
 }

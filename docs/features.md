@@ -224,12 +224,12 @@ heat_hot_min = 3.0            # 升为 hot 的热度下限
 
 ```bash
 # 本机（仅回环可访问）
-python serve_http.py                                    # → http://127.0.0.1:8700/mcp
+python src/serve_http.py                                    # → http://127.0.0.1:8700/mcp
 
 # 局域网暴露：必须显式声明允许的 Host，否则拒绝启动
 AI_MEMORY_HTTP_HOST=0.0.0.0 \
 AI_MEMORY_HTTP_ALLOWED_HOSTS="192.168.1.10:8700,localhost:8700" \
-python serve_http.py
+python src/serve_http.py
 ```
 
 客户端侧把原本的 `command` + `args` 换成该 URL 即可（这类客户端用 streamable HTTP 型 MCP 服务）。
@@ -240,7 +240,7 @@ python serve_http.py
 2. **Host / Origin 校验绝不静默关闭**。监听非回环地址时必须显式给出 `AI_MEMORY_HTTP_ALLOWED_HOSTS`，否则**直接拒绝启动**；本模块也不提供关闭 DNS rebinding 防护的开关。理由是这类「监听地址一改、校验静默失效」的误配在网上极其常见。
 3. **远程模式自动禁用热重启**。`memory_restart` 走 `os.execv` 原地换进程，会断开全部在途 HTTP 会话 —— 远程场景下重启交给进程管理器更合适（确有需要时用 `AI_MEMORY_RESTART=1` 强行恢复）。
 
-> **主程序零改动**：HTTP 装配全部收在 `transport_http.py` / `serve_http.py` 两个文件里，`server.py` 一个字符都不动 —— `python server.py` 永远等于 stdio，两种入口互不影响，`tests/test_transport.py` 有专项断言钉住这一点。Web 控制台自 2026-10-16 起拆分为独立仓 [ai-memory-web](https://github.com/dpkg-s/ai-memory-web)，不在本仓的导入图内。
+> **主程序零改动**：HTTP 装配全部收在 `transport_http.py` / `serve_http.py` 两个文件里，`server.py` 一个字符都不动 —— `python src/server.py` 永远等于 stdio，两种入口互不影响，`tests/test_transport.py` 有专项断言钉住这一点。Web 控制台自 2026-10-16 起拆分为独立仓 [ai-memory-web](https://github.com/dpkg-s/ai-memory-web)，不在本仓的导入图内。
 
 #### 装的时候就连启动器一起装好
 
@@ -298,7 +298,7 @@ docker compose up -d --build          # 端点 http://127.0.0.1:8700/mcp
 
 > 🔴 **2026-10-16 起，Web 控制台已拆分为独立仓 [ai-memory-web](https://github.com/dpkg-s/ai-memory-web)**（前端 + 后端一体），在本仓作为 submodule 挂在 `web-console/`。
 
-**想省事就直接让安装器装**：图形版第 ③ 步勾上，或命令行 `python ai_memory_setup.py install --with-web` —— 它会把整棵子树落到 `<程序目录>/web-console/` 并生成 `start-web.cmd` / `start-web.sh`，顺带把端口写进安装记录。下面是在源码目录里手工起服务的方式：
+**想省事就直接让安装器装**：图形版第 ③ 步勾上，或命令行 `python installer/ai_memory_setup.py install --with-web` —— 它会把整棵子树落到 `<程序目录>/web-console/` 并生成 `start-web.cmd` / `start-web.sh`，顺带把端口写进安装记录。下面是在源码目录里手工起服务的方式：
 
 ```bash
 git clone --recursive git@github.com:dpkg-s/ai-memory-template.git
@@ -333,7 +333,7 @@ python web-console/make_password.py
 
 **架构上只有一条要紧的事**：页面与 API **同源**，浏览器**不直连 MCP** —— 由后端用 SDK 客户端去连。依据是实测：MCP 端点的 `allowed_origins` 默认空 ⇒ 任何带 `Origin` 的请求一律 **403**；即便补上白名单，端点也**不返回 CORS 头**且 `OPTIONS` 返 **405**。后端连则不发送 `Origin` ⇒ **MCP 端零配置改动**。
 
-> **仍然零改动**：控制台是**独立进程**，既不 import `server`，也不 import 本仓任何核心模块，对记忆库的一切读写都走 MCP 协议 —— 天然满足 v3 的两条判死项（不直连 vault、不进程内直调）。`python server.py` 依旧逐字节等于 stdio。该分层断言现由独立仓的 `tests/test_web.py` C 段钉住（`sys.modules` 里出现 `server` / `memory_config` / `transport_http` 任一即红）。
+> **仍然零改动**：控制台是**独立进程**，既不 import `server`，也不 import 本仓任何核心模块，对记忆库的一切读写都走 MCP 协议 —— 天然满足 v3 的两条判死项（不直连 vault、不进程内直调）。`python src/server.py` 依旧逐字节等于 stdio。该分层断言现由独立仓的 `tests/test_web.py` C 段钉住（`sys.modules` 里出现 `server` / `memory_config` / `transport_http` 任一即红）。
 
 > 前端是 **Vue 3 + 本地 vendor**：**零 CDN、零构建、零 node**，随该仓一起分发。阈值写入是**整状态写**（须提交全部键，缺键即拒），由本仓的 `memory_config` 工具执行、**只写 vault 根的 `memory.toml`**，绝不触碰 `*.md`；写前自动备份为同目录 `memory.toml.bak.<时间戳>`（保留最近 10 份）。
 

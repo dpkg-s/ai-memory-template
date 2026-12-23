@@ -34,7 +34,7 @@ import sys
 import time
 from pathlib import Path
 
-_SERVER_DIR = Path(__file__).resolve().parent.parent
+_SERVER_DIR = Path(__file__).resolve().parent.parent / "src"
 sys.path.insert(0, str(_SERVER_DIR))
 
 

@@ -40,7 +40,7 @@ from pathlib import Path
 _TMP = tempfile.mkdtemp(prefix="ai-memory-test-")
 os.environ["AI_MEMORY_DIR"] = _TMP
 os.environ["AI_MEMORY_METRICS"] = "0"
-_SERVER_DIR = Path(__file__).resolve().parent.parent
+_SERVER_DIR = Path(__file__).resolve().parent.parent / "src"
 sys.path.insert(0, str(_SERVER_DIR))
 
 import memory_config  # noqa: E402

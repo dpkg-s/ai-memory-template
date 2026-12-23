@@ -130,11 +130,13 @@ def module_files() -> list[Path]:
     `_mock_*.py`（2026-10-25）：FNS 联调用的本地假服务，同样是一次性、不入库。
     漏了这条前缀 ⇒ 本机 I0a 恒报「多=['_mock_fns']」，与上面是同一类失效。
     """
-    return sorted(
-        p for p in ROOT.glob("*.py")
-        if not (p.name.startswith("_probe_") or p.name.startswith("_v3_")
-                or p.name.startswith("_mock_"))
-    )
+    # 2026-12-23 起模块分两处：运行时模块在 src/，安装器/打包脚本在 installer/。
+    out: list[Path] = []
+    for base in (ROOT / "src", ROOT / "installer"):
+        out.extend(p for p in base.glob("*.py")
+                   if not (p.name.startswith("_probe_") or p.name.startswith("_v3_")
+                           or p.name.startswith("_mock_")))
+    return sorted(out)
 
 
 def _import_targets(node: ast.Import | ast.ImportFrom) -> list[str]:
@@ -277,7 +279,7 @@ for _m in sorted(LEAF_MODULES):
 _TMP = tempfile.mkdtemp(prefix="ai-memory-layers-")
 os.environ["AI_MEMORY_DIR"] = _TMP
 os.environ["AI_MEMORY_METRICS"] = "0"
-sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "src"))
 try:
     _before = set(sys.modules)
     import server as _server  # noqa: E402

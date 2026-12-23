@@ -43,7 +43,7 @@ import tempfile
 from pathlib import Path
 
 # 源码目录（本文件的上一级）。S1/S3 的期望落点就是它。
-_REPO = Path(__file__).resolve().parent.parent
+_REPO = Path(__file__).resolve().parent.parent / "src"
 
 _passed: list[str] = []
 _failed: list[str] = []

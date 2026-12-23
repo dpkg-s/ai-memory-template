@@ -20,9 +20,9 @@ DLL 全部以 ``--add-binary`` 注入，因此将来 tcl 大版本升级（tcl86
 也无需改代码。
 
 用法：
-    python build_exe.py            # 两个都打
-    python build_exe.py gui        # 只打 GUI 版
-    python build_exe.py cli        # 只打 CLI 版
+    python installer/build_exe.py            # 两个都打
+    python installer/build_exe.py gui        # 只打 GUI 版
+    python installer/build_exe.py cli        # 只打 CLI 版
 """
 
 from __future__ import annotations
@@ -33,7 +33,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
+# installer/ 定位：入口文件在脚本同目录，dist/ 与 build/ 仍在仓库根。
+SCRIPT_DIR = Path(__file__).resolve().parent
+ROOT = SCRIPT_DIR.parent
 DIST = ROOT / "dist"
 BUILD = ROOT / "build"
 
@@ -167,7 +169,7 @@ def collect_tk_dlls() -> list[Path]:
 
 def build(key: str) -> Path:
     cfg = TARGETS[key]
-    entry = ROOT / cfg["entry"]
+    entry = SCRIPT_DIR / cfg["entry"]
     if not entry.is_file():
         raise SystemExit(f"缺少入口文件：{entry}")
 

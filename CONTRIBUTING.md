@@ -75,7 +75,7 @@ tag 名  ==  VERSION 文件  ==  CHANGELOG.md 首条
 # 1. 改三处版本号
 echo 3.1.3 > VERSION
 # CHANGELOG.md 顶部加条目
-# （若要附新安装器：python build_exe.py gui，产物落 dist/）
+# （若要附新安装器：python installer/build_exe.py gui，产物落 dist/）
 
 # 2. 发布前门禁（只读，退出码 1 = 禁止打 tag）
 python ~/.workbuddy/skills/ai-memory-release-flow/scripts/check_release.py \
@@ -133,9 +133,7 @@ subject 提供（`git tag -a v3.1.3 -m "v3.1.3 — 一句话"`）。2026-10-27 �
 
 ```bash
 pip install -r requirements-dev.txt
-ruff check server.py memory_index.py yaml_io.py text_utils.py locks.py \
-  metrics.py setup_link.py setup_vault.py ai_memory_setup.py ai_memory_gui.py \
-  build_exe.py tests/ scripts/
+ruff check src/ installer/ tests/ scripts/
 
 # 测试是脚本式的，不是 pytest：每个文件自带临时 vault，退出码 0 = 通过
 for f in tests/test_*.py; do python "$f" || echo "FAIL $f"; done

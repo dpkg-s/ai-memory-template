@@ -13,7 +13,7 @@
 #
 #  **如果你打算用「一行命令管道执行」（curl ... | bash），请先停下** ——
 #  管道执行时你看不到脚本内容，也无法核对来源。推荐做法：
-#      curl -sSLO https://raw.githubusercontent.com/dpkg-s/ai-memory-template/master/install.sh
+#      curl -sSLO https://raw.githubusercontent.com/dpkg-s/ai-memory-template/master/installer/install.sh
 #      less install.sh          # 先读一遍
 #      bash install.sh
 #  更稳妥的做法是 clone 仓库后本地运行（见 README「快速开始」）。
@@ -64,27 +64,26 @@ echo "[OK] 记忆库目录: $MEM_DIR"
 #    ⚠️ v2.4.2 起索引种子已改回可见名 `记忆索引.md`，但这条规则仍要保留 ——
 #    模板目录里将来任何一个点文件都会因为 `*` 而被静默漏拷。
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-if [ -d "$SCRIPT_DIR/template" ]; then
-    cp -r "$SCRIPT_DIR/template/." "$MEM_DIR/" 2>/dev/null || true
+# 脚本位于仓库的 installer/ 下：仓库根（上一级）才有 template/、rules/、src/
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+if [ -d "$REPO_ROOT/template" ]; then
+    cp -r "$REPO_ROOT/template/." "$MEM_DIR/" 2>/dev/null || true
     echo "[OK] 初始记忆文件已复制"
 fi
 
 # 5. Copy rules
-if [ -d "$SCRIPT_DIR/rules" ]; then
+if [ -d "$REPO_ROOT/rules" ]; then
     mkdir -p "$MEM_DIR/rules"
-    cp -r "$SCRIPT_DIR/rules/"* "$MEM_DIR/rules/" 2>/dev/null || true
+    cp -r "$REPO_ROOT/rules/"* "$MEM_DIR/rules/" 2>/dev/null || true
     echo "[OK] 规则文件已复制"
 fi
 
-# 6. Copy server.py 及其同目录模块
-#    server.py 依赖 memory_index / yaml_io / text_utils / locks / metrics /
-#    memory_config，只复制 server.py 会导致启动即 ImportError。
-if [ -f "$SCRIPT_DIR/server.py" ]; then
-    for mod in server.py memory_index.py yaml_io.py text_utils.py locks.py metrics.py memory_config.py; do
-        if [ -f "$SCRIPT_DIR/$mod" ]; then
-            cp "$SCRIPT_DIR/$mod" "$MEM_DIR/"
-        fi
-    done
+# 6. Copy server.py 及其依赖模块（仓库 src/ 下全部平铺到库根）
+#    server.py 依赖同目录的叶子模块（access_rules / review_queue / tidy_engine /
+#    memory_index / yaml_io / text_utils / locks / metrics / memory_config），
+#    只复制 server.py 会导致启动即 ImportError。
+if [ -f "$REPO_ROOT/src/server.py" ]; then
+    cp "$REPO_ROOT"/src/*.py "$MEM_DIR/" 2>/dev/null || true
     echo "[OK] server.py 及依赖模块已复制"
 fi
 

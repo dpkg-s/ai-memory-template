@@ -42,7 +42,7 @@ _TMP = tempfile.mkdtemp(prefix="ai-memory-dirpolicy-")
 os.environ["AI_MEMORY_DIR"] = _TMP
 os.environ["AI_MEMORY_FSYNC"] = "0"          # 纯逻辑测试，不需要每次落盘同步
 os.environ["AI_MEMORY_DIR_POLICY"] = "auto"  # 显式钉住默认档，防宿主环境干扰
-_SERVER_DIR = Path(__file__).resolve().parent.parent
+_SERVER_DIR = Path(__file__).resolve().parent.parent / "src"
 sys.path.insert(0, str(_SERVER_DIR))
 
 import server  # noqa: E402

@@ -35,6 +35,7 @@ Issues = "https://github.com/dpkg-s/ai-memory-template/issues"
 ai-memory-mcp = "cli:main"
 
 [tool.setuptools]
+package-dir = {"" = "src"}
 py-modules = [
   "access_rules",
   "cli",
@@ -45,6 +46,10 @@ py-modules = [
   "text_utils",
   "yaml_io",
   "locks",
+  "review_queue",
+  "tidy_engine",
+  "transport_http",
+  "serve_http",
 ]
 
 [tool.pytest.ini_options]

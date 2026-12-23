@@ -55,7 +55,6 @@ ai-memory-template/
 ├── pyproject.toml           # 包元数据（py-modules 位于 src/）
 ├── requirements.txt         # 运行时依赖（mcp）
 ├── requirements-dev.txt     # 开发依赖（pytest + ruff）
-├── ruff.toml                # lint 配置
 ├── .gitattributes           # 强制 LF 换行，避免 CRLF 污染
 │
 ├── src/                     # 运行时模块（安装时平铺落到 <程序目录>/，保持同级 import）
@@ -83,7 +82,7 @@ ai-memory-template/
 │   └── build_exe.py         # 打包两个 exe（GUI / CLI），补 PyInstaller 漏收的 tcl/tk DLL
 │
 ├── web-console/             # 🔗 submodule → ai-memory-web：Web 控制台（前端 + 后端一体）
-├── docs/                    # 各专题文档（安装 / 配置 / 工具 / 架构 / FAQ）
+├── docs/                    # 各专题文档（安装 / 配置 / 工具 / 架构 / FAQ / MEMORY_PROTOCOL）
 ├── dist/                    # Release 附带的安装器 exe（仅 GUI 版入库）
 ├── integrations/            # 第三方集成（如 DSH bundle）
 ├── setup/                   # 各客户端 MCP 配置模板

@@ -113,7 +113,7 @@ ai-memory-template/
 │   └── selftest_setup.py         # 147 断言：安装器自检（版本核验 / 四态证据 / 远端降级 / HTTP 与 Web 随装）
 │
 ├── scripts/
-│   └── make_checksums.py    # 生成 SHA256SUMS.txt（打 tag 发布时由 release.yml 调用）
+│   └── vault_backup.py      # vault 快照 / 校验 / 恢复 / 恢复演练
 ├── .github/workflows/
 │   ├── ci.yml               # CI：Python 矩阵测试 + ruff lint
 │   └── release.yml          # 打 tag 时先跑全量测试，再发布 Release 并附 SHA256

@@ -109,6 +109,7 @@ Windows 也可使用图形安装器：从[最新 Release](https://github.com/dpk
 ## 它能做什么
 
 - **完整的记忆操作**：写入、读取、搜索、图谱、上下文组装、归档、批量维护与审计；支持乐观锁、可信度、作用域和生命周期字段。工具列表见 **[docs/tools.md](docs/tools.md)**。
+- **入库审核与库后整理**：`AI_MEMORY_REVIEW_MODE=auto` 时写入先过规则引擎 —— 格式问题自动修复后重审，悬空 / 畸形双链与字段不一致直接拒绝并把原因回给调用方 AI；仅需人工判断的例外进入审核队列，用 `memory_review` 查看、批准、拒绝、合并或替代。`memory_tidy` 预览并执行不改正文的安全整理；`off` / `all` 可分别关闭审核或改为全量人工。
 - **Markdown 为数据源**：笔记以 Markdown 和 frontmatter 保存；SQLite 仅作可重建索引。
 - **轻量运行**：需要 Python 3.10+ 和 `mcp` 包；无需数据库、容器或云账号。
 - **状态可检查**：`memory_stats`、`memory_doctor`、`memory_schema_diff` 分别检查库状态、索引一致性和条目结构。

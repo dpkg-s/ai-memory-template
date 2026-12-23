@@ -19,6 +19,28 @@
 流水线调整 = 修 bug（+0.0.1）。拿不准时按 +0.0.1 走 —— 少给一个 minor 没有代价，
 多给一个会让人误以为有迁移成本。
 
+## [3.6.0] - 2026-12-23
+
+> 主题：**入库前先过规则引擎，人工只管例外**。新增 `AI_MEMORY_REVIEW_MODE` 审核档位与独立审核队列：`auto` 档下确定性规则自动放行 / 拒绝，格式问题先自动修复重审，只有需要人工判断的例外才进队列；同时新增可扩展的库后整理引擎 `tidy_engine.py`。
+
+### Added
+
+- **严格入库审核队列（`review_queue.py`）**：新增环境变量 `AI_MEMORY_REVIEW_MODE`，三档 `off`（默认，旧行为）/ `auto`（自动审核为主）/ `all`（全量人工）。待审内容以 JSON 存放在 `<vault>/.review/pending/`，批准前不进正文；`.review` 已登记进 `RESERVED_DIRS`，不参与检索、双链、索引与 MOC。认领用 `os.replace` 原子移入 `processing/`，并发重复批准只有一次成功；每次自动 / 人工判定都追加到 `.review/audit.jsonl`，需留档的完整条目保留在 `.review/done/`。
+- **新工具 `memory_review`（`action=list/show/approve/reject/merge/supersede/audit`）**：列出 / 查看待审条目，批准、拒绝、合并到已有条目、替代旧条目并查看审计。批准走旁路调用原写入实现，保证分类、索引、时间线与审计一致；整个工具挂 `@_owner_gate`。
+- **新工具 `memory_tidy` 与整理引擎 `tidy_engine.py`**：默认只预览归类建议、空壳、死链、生命周期 / 字段问题、元数据缺失与索引漂移；`apply=True` 只执行安全整理（刷新 MOC、必要时重建 SQLite 索引），不改写任何正文。`tidy_engine.py` 是叶子模块，规则用 `@register_rule`、整理动作用 `@register_fixer(safe=...)` 注册，新增检查 / 动作不需要改 `server.py`；`safe=False` 的动作不会被自动执行。
+- **`auto` 档自动审核**：`auto_decide()` 先跑确定性规则 —— 全部硬规则通过则自动放行；高置信红线（凭据实值、空正文、标题非法等）自动拒绝并留档；格式类问题（控制字符 / 零宽字符、标题换行与超长等）先由 `auto_fix_format()` 修复后重审，仍不通过时把以「错误：」开头的修正提示作为错误返回给调用方 AI。重复冲突、同名覆盖、敏感信息、正文过短、预检异常等低置信例外才转入审核队列。阈值常量化（正文最短 20 字、标题最长 120 字、单条最多 10 个双链目标、正文最长 20000 字）。
+- **双链连接性与字段一致性检查**：悬空双链目标不允许「先引用后建」—— 直接拒绝并给出相近标题建议；自链、畸形链接拒绝；链接路径写法自动规范化；指向 deprecated / stale 目标且未声明 `supersedes` 转人工；目标过多 / 重复提示。字段侧：`supersedes` / `conflicts` 指向不存在或自身直接拒绝；`scope=project` 缺 `project`、TODO/TBD 占位残留、正文超长、声明 `verified=true` 等转人工。
+- **`scripts/vault_backup.py`**：vault 快照 / 校验 / 恢复 / 恢复演练工具（单文件 tar.gz + 逐文件 sha256 manifest + 隔离恢复 + 拉起 MCP/Web 做实读→写→删演练），只依赖标准库。
+- 工具数由 27 增至 **29**；`docs/tools.md`、`docs/features.md`、`docs/architecture.md` 同步。
+
+### Changed
+
+- **写权限门禁改为 fail-closed**：`_gate_violation` 在工具 annotations 缺失或 `readOnlyHint` 非 `True` 时不再静默落入只读分支；诊断类只读工具显式标注 `readOnlyHint=True`。
+
+### Tests
+
+- 新增 `tests/test_review_queue.py`（105 条，覆盖三档模式、格式修复重审、自动拒绝 / 转人工规则、双链与字段一致性、原子认领、审计与批准写盘）与 `tests/test_tidy_engine.py`（24 条，覆盖规则 / 动作注册表与安全边界）；`tests/test_import_layers.py` 的 `LEAF_MODULES` 纳入 `review_queue` 与 `tidy_engine`。全量 32 套 / 1462 条断言。
+
 ## [3.5.0] - 2026-12-09
 
 > 主题：**Antigravity 也能一键接上了**。它是 Google 的 agentic IDE，MCP 配置写在

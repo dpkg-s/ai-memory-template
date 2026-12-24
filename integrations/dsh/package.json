@@ -2,7 +2,7 @@
   "name": "dsh-ai-memory-vault",
   "version": "0.1.0",
   "description": "Connect DeepSeek Harness to an existing local Markdown memory vault through MCP.",
-  "license": "MIT",
+  "license": "SEE LICENSE IN ../../LICENSE",
   "repository": {
     "type": "git",
     "url": "https://github.com/dpkg-s/ai-memory-template.git",

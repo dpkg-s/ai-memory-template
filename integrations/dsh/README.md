@@ -54,4 +54,4 @@ To list the project in a community directory, add the GitHub topics `dsh-plugin`
 
 ## License
 
-MIT. See the repository's `LICENSE` file.
+MITNC-NC-1.0 (MIT + NO CLAUDE + NonCommercial). See the repository's `LICENSE` file.

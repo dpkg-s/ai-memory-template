@@ -51,7 +51,7 @@
 ai-memory-template/
 ├── README.md                # 本文档
 ├── CHANGELOG.md             # 版本变更记录
-├── LICENSE                  # MIT
+├── LICENSE                  # MITNC-NC-1.0
 ├── pyproject.toml           # 包元数据（py-modules 位于 src/）
 ├── requirements.txt         # 运行时依赖（mcp）
 ├── requirements-dev.txt     # 开发依赖（pytest + ruff）

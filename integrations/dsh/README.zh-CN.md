@@ -46,4 +46,4 @@ $env:AI_MEMORY_DIR = 'D:\Notes\ai-memory'
 
 DSH 插件包名为 `dsh-ai-memory-vault`，MCP 服务 PyPI 包名为 `ai-memory-mcp-dpkg-s`，命令为 `ai-memory-mcp`。DSH 插件目录投稿条目见同目录 `awesome-dsh-plugin.yml`；提交时应复制到目录仓库的 `data/plugins/dpkg-s__ai-memory-template--integrations-dsh.yml`。
 
-许可证：MIT，见仓库根目录 `LICENSE`。
+许可证：MITNC-NC-1.0（MIT + NO CLAUDE + 非商用），见仓库根目录 `LICENSE`。
